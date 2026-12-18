@@ -7,7 +7,9 @@ os.environ["HERMES_HOME"] = os.path.join(home, "profiles", sys.argv[2]) if len(s
 sys.path.insert(0, os.path.join(home, "hermes-agent"))
 if len(sys.argv) <= 2 or not sys.argv[2]:
     sys._hermes_pin_default_home = True
-import hermes_bootstrap  # noqa: F401,E402  (sets up Hermes' packages)
+sys.path.append(os.path.dirname(os.path.abspath(__file__)))    # -I leaves this folder off the path
+import hermes_env  # noqa: E402
+hermes_env.need("yaml")                                        # makes Hermes' own packages importable, on any Hermes version
 from hermes_cli.gateway_client import GatewayClientError, connect_gateway  # noqa: E402
 
 

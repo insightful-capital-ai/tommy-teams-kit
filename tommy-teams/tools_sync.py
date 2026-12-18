@@ -1,5 +1,5 @@
 """Build the assistant's three Hermes profiles from the owner's own Hermes connectors, and the catalog of tools
-the owner can hand out. Run with Hermes' Python after the owner's connectors change, then restart the gateway.
+the owner can hand out. Run after the owner's connectors change (./setup.sh profiles does it), then restart the gateway.
 
   tommyguest  chat only, no tools (level 1)    tommyro  look-ups and drafts (level 2)    tommyrw  can also act (level 3)
 
@@ -10,11 +10,12 @@ exactly what the owner granted them. Sign-ins are shared with the owner's Hermes
 import fnmatch, json, os, re, sys
 HOME = os.path.expanduser("~/.hermes")
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HOME, "hermes-agent"))
 os.environ.setdefault("HERMES_HOME", HOME)
 sys._hermes_pin_default_home = True
-import hermes_bootstrap  # noqa: F401,E402  (sets up Hermes' packages)
-import yaml  # noqa: E402
+sys.path.append(HERE)                                          # -I leaves this folder off the path
+import hermes_env  # noqa: E402
+
+yaml = hermes_env.need("yaml")
 
 OUT = os.environ.get("TOMMY_SYNC_OUT") or HOME                 # where the profiles are written (a test can point this elsewhere)
 
@@ -23,7 +24,7 @@ OWNER = CFG.get("owner_upn") or "the owner"                     # the owner's ad
 _first = lambda upn: re.split(r"[._-]", (upn or "").split("@")[0])[0].capitalize()
 WHO = CFG.get("owner_name") or _first(CFG.get("owner_upn")) or "the owner"
 BOT = CFG.get("bot_name") or ((CFG.get("names") or ["assistant"])[0]).capitalize()
-OWN = CFG.get("own_tools") or "ms365_tom"                       # the connector for the assistant's own account
+OWN = CFG.get("own_tools") or "ms365_tommy"                       # the connector for the assistant's own account
 OWNER_MS = CFG.get("owner_ms365") or "ms365"                    # the owner's own Microsoft 365 connector, if any
 PROFILES = {k: CFG.get(k + "_profile") or "tommy" + k for k in ("guest", "ro", "rw")}
 # Optional wording and limits per connector, from connectors.json beside this file (see connectors.example.json):
@@ -85,7 +86,7 @@ main = yaml.safe_load(open(os.path.join(HOME, "config.yaml")))
 cache = json.load(open(os.path.join(HOME, "cache", "mcp_schema_cache.json")))
 servers = main.get("mcp_servers") or {}
 if OWN not in servers:
-    sys.exit(f"{OWN} is not in {HOME}/config.yaml. Connect the assistant's own account first (microsoft/ic-ms365-setup.sh).")
+    sys.exit(f"{OWN} is not in {HOME}/config.yaml. Connect the assistant's own account first (./setup.sh connect).")
 for prof in PROFILES.values():
     if not os.path.isdir(os.path.join(OUT, "profiles", prof)):
         sys.exit(f"Hermes profile {prof} does not exist. Create it first: hermes profile create {prof} --no-skills --no-alias")

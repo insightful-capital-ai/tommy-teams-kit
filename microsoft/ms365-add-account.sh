@@ -16,9 +16,12 @@
 #   - the setup script's last check can fail (pipefail + grep -q bug) and
 #     restores its backup after a good sign-in; this re-adds the same config block
 #     without a second sign-in
+#   - if Hermes cannot reach the connector with the Node it ships with (it times out on some
+#     Hermes versions), switches the entry to the Mac's own Node and tests again
 #   - restarts the gateway and runs one read-only test through Hermes
 # It never sends mail, and it does not change the pinned version, presets or scopes:
 # the config block always comes from the setup script's own --dry-run output.
+# Set MS365_NPX=/full/path/to/npx to start with a particular Node instead of Hermes' own.
 
 set -uo pipefail
 
@@ -31,7 +34,7 @@ for a in "$@"; do
     --config-only) CONFIG_ONLY=1 ;;
     --no-restart) RESTART=0 ;;
     --no-browser) BROWSER=0 ;;
-    -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
     -*) echo "Unknown option: $a" >&2; exit 2 ;;
     *) EMAIL="$a" ;;
   esac
@@ -119,7 +122,7 @@ if [[ $CONFIG_ONLY -eq 0 ]]; then
         open "$url" 2>/dev/null && echo "(opened $url in the browser)"
       fi
     fi
-  done < <(script -q /dev/null bash "$SETUP" --user "$EMAIL" </dev/null 2>&1; echo "__MS_RC__$?")
+  done < <(MS365_SKIP_TEST=1 script -q /dev/null bash "$SETUP" --user "$EMAIL" </dev/null 2>&1; echo "__MS_RC__$?")
 fi
 
 # ---- 3. If the script's config edit didn't stick, re-add it (no second sign-in) ----
@@ -136,12 +139,44 @@ if [[ $RC -ne 0 || $CONFIG_ONLY -eq 1 ]] && ! entry_present; then
 fi
 entry_present || fail "'$KEY' is not in the Hermes config."
 
+# The Mac's own npx: the first one that is not inside Hermes' folder and has node beside it.
+own_npx() {
+  local c real dir
+  while IFS= read -r c; do
+    [[ -n "$c" && -x "$c" ]] || continue
+    real="$(python3 -I -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$c" 2>/dev/null || echo "$c")"
+    [[ "$c" == "$HOME/.hermes/"* || "$real" == "$HOME/.hermes/"* ]] && continue
+    dir="$(dirname "$c")"; [[ -x "$dir/node" ]] || { dir="$(dirname "$real")"; c="$dir/npx"; }
+    [[ -x "$dir/node" && -x "$c" ]] || continue
+    printf '%s' "$c"; return 0
+  done < <(which -a npx 2>/dev/null; printf '%s\n' /opt/homebrew/bin/npx /usr/local/bin/npx "$HOME/.local/bin/npx" \
+           "$HOME"/.nvm/versions/node/*/bin/npx "$HOME/.volta/bin/npx")
+  return 1
+}
+
 say "Checking Hermes can connect to $KEY"
-LOG="$(mktemp -t ic-ms365-add)"
+LOG="$(mktemp -t ms365-add)"
 if hermes mcp test "$KEY" >"$LOG" 2>&1; then
   grep -E "Connected|Tools discovered" "$LOG"
 else
-  tail -20 "$LOG"; rm -f "$LOG"; fail "Hermes could not connect to $KEY."
+  tail -8 "$LOG"
+  # Hermes starts a plain "npx" with the Node it ships with. An entry with a full path keeps the
+  # Mac's own Node, so write the same block again with that path and test once more.
+  ALT="$(own_npx || true)"
+  if [[ -n "${MS365_NPX:-}" || -z "$ALT" ]]; then
+    rm -f "$LOG"; fail "Hermes could not connect to $KEY, and there is no other Node on this Mac to try."
+  fi
+  say "No answer with Hermes' own Node. Trying the Mac's Node ($ALT, $("$(dirname "$ALT")/node" -v 2>/dev/null))"
+  BLOCK="$(MS365_NPX="$ALT" bash "$SETUP" --user "$EMAIL" --dry-run 2>&1 | sed -n "/^  ${KEY}:/,\$p" | grep -v '^(dry run')"
+  [[ -n "$BLOCK" ]] || { rm -f "$LOG"; fail "Could not build the config block for $ALT."; }
+  add_entry || { rm -f "$LOG"; fail "Could not write $CONFIG"; }
+  sleep 3
+  if hermes mcp test "$KEY" >"$LOG" 2>&1; then
+    grep -E "Connected|Tools discovered" "$LOG"
+    echo "Kept: '$KEY' now starts with $ALT."
+  else
+    tail -20 "$LOG"; rm -f "$LOG"; fail "Hermes could not connect to $KEY with either Node."
+  fi
 fi
 rm -f "$LOG"
 

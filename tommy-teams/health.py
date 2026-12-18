@@ -22,7 +22,7 @@ from checklib import HERMES_HOME, Report, Skip, Warn, run_hermes  # noqa: E402
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from identity import BOT, OWNER, SERVICE  # noqa: E402,F401
-NEEDED = ("tommy.py", "stop.py", "cost.py", "tools_sync.py", "config.json", "access.json", "token.json")
+NEEDED = ("tommy.py", "stop.py", "cost.py", "tools_sync.py", "hermes_env.py", "config.json", "access.json", "token.json")
 CHAT_FLAGS = ("--oneshot", "--format", "stream-json", "--continue", "--create-if-missing", "--query-file",
               "--image", "--provider", "--model", "--reasoning", "--toolsets")
 PROBE = "tuned-health-probe"
@@ -102,8 +102,8 @@ def _flags():
 
 
 @report.check("profiles", f"The Hermes profiles {BOT} runs other people in exist",
-              fix="Run tools_sync.py with Hermes's Python to rebuild tommyro and tommyrw; tommyguest is a plain "
-                  "profile with no tools. Then `hermes gateway restart`.")
+              fix="Run `./setup.sh profiles` from the kit: it creates any missing profile, rebuilds the two with tools "
+                  "(tools_sync.py) and restarts the gateway.")
 def _profiles():
     cfg = config()
     names = [cfg[key] for key in ("guest_profile", "ro_profile", "rw_profile")]

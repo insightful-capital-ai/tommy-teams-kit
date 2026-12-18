@@ -30,6 +30,10 @@ PKG="@softeria/ms-365-mcp-server@0.204.0"
 PRESETS="${MS365_PRESETS:-mail,calendar,tasks,work,teams,teams-write}"
 ALLOWED_SCOPES="${MS365_SCOPES:-Mail.ReadWrite Mail.ReadWrite.Shared Mail.Send Mail.Send.Shared Calendars.ReadWrite Calendars.ReadWrite.Shared Tasks.ReadWrite User.Read User.ReadBasic.All Sites.ReadWrite.All Chat.ReadWrite Chat.Create ChatMessage.Send offline_access}"
 HERMES_CONFIG="${HERMES_CONFIG:-$HOME/.hermes/config.yaml}"
+# Which npx Hermes starts the connector with. The default, plain "npx", lets Hermes use the Node it
+# ships with. On some Hermes versions the connector never answers under that Node; then set this to
+# the full path of the Mac's own npx (ms365-add-account.sh does that by itself when the test fails).
+NPX_CMD="${MS365_NPX:-npx}"
 
 # Tools Hermes must not load (draft-only agent). Remove lines here to allow them.
 EXCLUDE_TOOLS=(
@@ -141,7 +145,7 @@ BACKUP="$HERMES_CONFIG.bak.pre-${SERVER_KEY}_$(date +%Y%m%d_%H%M%S)"
 
 EXCLUDES="$(printf '%s\n' "${EXCLUDE_TOOLS[@]}")" \
 SERVER_KEY="$SERVER_KEY" PKG="$PKG" PRESETS="$PRESETS" ALLOWED_SCOPES="$ALLOWED_SCOPES" \
-TZ_NAME="$TZ_NAME" CLIENT_ID="$CLIENT_ID" TENANT_ID="$TENANT_ID" USER_EMAIL="$USER_EMAIL" \
+TZ_NAME="$TZ_NAME" CLIENT_ID="$CLIENT_ID" TENANT_ID="$TENANT_ID" USER_EMAIL="$USER_EMAIL" NPX_CMD="$NPX_CMD" \
 CACHE_DIR="$CACHE_DIR" HERMES_CONFIG="$HERMES_CONFIG" DRY_RUN="$DRY_RUN" \
 python3 -I - <<'PY'
 import os, re, sys
@@ -149,7 +153,7 @@ e = os.environ
 q = lambda s: '"' + s.replace('\\', '\\\\').replace('"', '\\"') + '"'
 key = e["SERVER_KEY"]
 block = [f"  {key}:",
-         "    command: npx",
+         f"    command: {e['NPX_CMD'] if e['NPX_CMD'] == 'npx' else q(e['NPX_CMD'])}",
          "    args:",
          *[f"      - {q(a)}" for a in ["-y", e["PKG"], "--org-mode", "--preset", e["PRESETS"],
                                        "--allowed-scopes", e["ALLOWED_SCOPES"],
@@ -200,14 +204,20 @@ PY
 echo "Backup: $BACKUP"
 
 # ---- 6. Check Hermes can load it ----
+if [[ "${MS365_SKIP_TEST:-0}" == "1" ]]; then   # ms365-add-account.sh runs its own check, with a fallback
+  say "Entry written for $SERVER_KEY (the connection check is left to the caller)"
+  exit 0
+fi
 say "Checking Hermes can connect to $SERVER_KEY"
-if hermes mcp list 2>/dev/null | grep -q "$SERVER_KEY"; then
-  TEST_LOG="$(mktemp -t ic-ms365-test)"
+# Capture the list first: piping it into `grep -q` fails under pipefail when grep exits early.
+LISTED="$(hermes mcp list 2>/dev/null || true)"
+if grep -q "$SERVER_KEY" <<<"$LISTED"; then
+  TEST_LOG="$(mktemp -t ms365-test)"
   if hermes mcp test "$SERVER_KEY" >"$TEST_LOG" 2>&1; then
     echo "Connected. Hermes hides the excluded send/delete tools when the agent runs."
   else
     tail -20 "$TEST_LOG"; rm -f "$TEST_LOG"
-    fail "Hermes could not connect. Config backup: $BACKUP"
+    fail "Hermes could not connect. If it timed out, try the Mac's own Node: MS365_NPX=\"\$(command -v npx)\" $0 --user $USER_EMAIL   Config backup: $BACKUP"
   fi
   rm -f "$TEST_LOG"
 else

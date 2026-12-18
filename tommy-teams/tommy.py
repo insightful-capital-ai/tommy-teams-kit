@@ -41,7 +41,7 @@ DEFAULT_CONFIG = {
     "approved_profile": "tommyapproved",  # Hermes profile for a guest request the owner approved: tom@ tools only
     "ro_profile": "tommyro",              # look-ups and drafts with whichever tools a conversation is given (level 2)
     "rw_profile": "tommyrw",              # the same tools, able to act (level 3)
-    "own_tools": "ms365_tom",             # the Hermes connector for the assistant's own account (ms365_<name>) # Tommy's own account: in every conversation below level 4
+    "own_tools": "ms365_tommy",             # the Hermes connector for the assistant's own account (ms365_<name>) # Tommy's own account: in every conversation below level 4
     "hermes_timeout": 600,
     "owner_timeout": 7200,                # the owner, level 4 people and requests the owner approved: a stuck task is stopped after this
     "on_it_after": 45,                    # seconds a task runs before Tommy says he is on it
@@ -1248,7 +1248,8 @@ def hermes_effort(cfg, session, profile=None):
 
 
 def hermes_python():
-    return sorted(glob.glob(os.path.expanduser("~/.hermes/tools/python-*/bin/python3")))[-1]
+    found = sorted(glob.glob(os.path.expanduser("~/.hermes/tools/python-*/bin/python3")))
+    return found[-1] if found else "/usr/bin/python3"      # the helpers find Hermes' packages themselves (hermes_env.py)
 
 
 def stop_hermes(session, profile):
@@ -2658,7 +2659,7 @@ def selftest():
         (load("no-such-file.json", DEFAULT_ACCESS)["levels"] is not DEFAULT_ACCESS["levels"], "defaults are copied, not shared"),
         (session_name("full", "19:abc") != session_name("full", "19:abc#g1") and session_name("full", "19:abc") != session_name("full", "19:xyz"), "each chat and each /new has its own conversation"),
         (profile_for(DEFAULT_CONFIG, "full") is None and profile_for(DEFAULT_CONFIG, "ro") == "tommyro" and profile_for(DEFAULT_CONFIG, "rw") == "tommyrw" and profile_for(DEFAULT_CONFIG, "parse") == "tommyguest", "modes map to the right profiles"),
-        (session_name("ro", "19:abc", ["ms365_tom"]) != session_name("ro", "19:abc", ["ms365_tom", "xero"]), "a change of tools starts a fresh conversation"),
+        (session_name("ro", "19:abc", ["ms365_tommy"]) != session_name("ro", "19:abc", ["ms365_tommy", "xero"]), "a change of tools starts a fresh conversation"),
         (last_reply({"messages": [{"role": "user", "content": "P\nNew message from Sarah:\nwhat is this?\n\n[Image attached at: /x.png]"}, {"role": "assistant", "content": "A chart."}]}, "P\nNew message from Sarah:\nwhat is this?") == "A chart.", "picture turn: reply read from the conversation record"),
         (last_reply({"messages": [{"role": "user", "content": "an older question"}, {"role": "assistant", "content": "An older answer."}]}, "P\nNew message from Sarah:\nwhat is this?") == "", "picture turn: an older reply is never re-posted"),
         (last_reply({"messages": [{"role": "user", "content": "P\nNew message from Sarah:\nwhat is this?"}, {"role": "assistant", "content": ""}, {"role": "tool", "content": "| diff"}]}, "P\nNew message from Sarah:\nwhat is this?") == "", "picture turn: tool output is never posted"),

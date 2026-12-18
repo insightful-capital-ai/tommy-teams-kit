@@ -6,6 +6,7 @@
 #   ./setup.sh <step>       run one step again: files | plugins | connect | profiles | login | service | check
 #   Answers can be given ahead of time as SETUP_<config key>=value, e.g. SETUP_tommy_upn=robin@contoso.com
 #
+# Run it as the Mac user who owns Hermes, logged in at that Mac (not with sudo, not from another account).
 # What you need first (docs/SETUP.md has the detail):
 #   - Hermes installed on this Mac, with its gateway running as a service
 #   - the assistant's own Microsoft 365 account, with a Teams licence
@@ -22,7 +23,7 @@ for a in "$@"; do
   case "$a" in
     --dry-run) DRY=1 ;;
     files|plugins|connect|profiles|login|service|check|all) STEP="$a" ;;
-    -h|--help) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "Unknown option: $a" >&2; exit 2 ;;
   esac
 done
@@ -43,8 +44,44 @@ HERMES="$(command -v hermes || true)"; [[ -n "$HERMES" ]] || HERMES="$HOME/.loca
 [[ "$(uname)" == "Darwin" ]] || fail "This script is for macOS (it installs a launchd service)."
 [[ -x "$HERMES" ]] || fail "Hermes was not found. Install Hermes first."
 [[ -x /usr/bin/python3 ]] || fail "/usr/bin/python3 is missing. Install Apple's command line tools: xcode-select --install"
-HPY="$(ls -d "$HERMES_HOME_DIR"/tools/python-*/bin/python3 2>/dev/null | sort | tail -1 || true)"
-[[ -n "$HPY" ]] || fail "Hermes' own Python was not found under $HERMES_HOME_DIR/tools."
+[[ $EUID -ne 0 ]] || fail "Run this as the Mac user who owns Hermes, not with sudo."
+# The Python Hermes itself runs on (asked from Hermes, since the place has moved between versions).
+# tools_sync.py finds Hermes' packages by itself, so the Mac's own Python is a good enough last resort.
+HPY="$("$HERMES" --print-runtime-command 2>/dev/null | /usr/bin/python3 -I -c 'import json, os, sys
+for line in sys.stdin:
+    line = line.strip()
+    if line.startswith("["):
+        try:
+            argv = json.loads(line)
+        except ValueError:
+            continue
+        if argv and os.access(argv[0], os.X_OK):
+            print(argv[0]); break' 2>/dev/null || true)"
+[[ -x "$HPY" ]] || HPY="$(ls -d "$HERMES_HOME_DIR"/tools/python-*/bin/python3 2>/dev/null | sort | tail -1 || true)"
+[[ -x "$HPY" ]] || HPY=/usr/bin/python3
+key_for() { printf 'ms365_%s' "$(printf '%s' "${1%@*}" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9_' '_')"; }
+# The owner's own Microsoft 365 connector in Hermes, read from the Hermes config: the entry pinned to
+# the owner's address, else ms365_<owner>, else the only other ms365 entry.
+owner_connector() { /usr/bin/python3 -I - "$HERMES_HOME_DIR/config.yaml" "$1" "$2" <<'PY' 2>/dev/null || true
+import re, sys
+path, owner, own = sys.argv[1], sys.argv[2].lower(), sys.argv[3]
+found, key, inside = {}, None, False
+for line in open(path, encoding="utf-8", errors="replace"):
+    if re.match(r"^\S", line):
+        inside, key = line.startswith("mcp_servers:"), None
+    elif inside:
+        m = re.match(r"^  ([A-Za-z0-9_-]+):\s*$", line)
+        if m:
+            key = m.group(1) if m.group(1).lower().startswith("ms365") and m.group(1) != own else None
+            if key:
+                found[key] = ""
+        elif key and "MS365_MCP_EXPECTED_USERNAME" in line:
+            found[key] = line.split(":", 1)[1].strip().strip("\"'").lower()
+want = "ms365_" + re.sub(r"[^a-z0-9_]", "_", owner.split("@")[0])
+pinned = [k for k, v in found.items() if v == owner]
+print(pinned[0] if pinned else want if want in found else list(found)[0] if len(found) == 1 else "ms365" if "ms365" in found else "")
+PY
+}
 
 # ---------------------------------------------------------------- 1. files and settings
 if want files; then
@@ -60,6 +97,7 @@ if want files; then
     TENANT="$(ask tenant_id "Microsoft tenant (directory) ID" "${MS365_TENANT_ID:-}")"
     CLIENT="$(ask client_id "App registration (client) ID" "${MS365_CLIENT_ID:-}")"
     LABEL="$(ask service_label "Name for the background service" "com.tommy-teams.watcher")"
+    OWNER_MS="$(ask owner_ms365 "The owner's own Microsoft 365 connector in Hermes (leave empty if none)" "$(owner_connector "$OWNER_UPN" "$(key_for "$BOT_UPN")")")"
   fi
   for v in BOT_UPN OWNER_UPN OWNER_NAME BOT_NAME TENANT CLIENT; do
     [[ -n "${!v}" ]] || fail "$v is needed. Run this in Terminal so it can ask, or answer ahead with SETUP_<key>=value."
@@ -67,13 +105,14 @@ if want files; then
   [[ "$BOT_UPN" == *@*.* && "$OWNER_UPN" == *@*.* ]] || fail "Give both accounts as full addresses."
   if [[ $DRY -eq 1 ]]; then
     echo "   would copy the watcher into $DIR and write config.json for $BOT_NAME ($BOT_UPN), working for $OWNER_NAME ($OWNER_UPN)"
+    echo "   the owner's own Microsoft 365 connector: ${OWNER_MS:-none found}"
   else
     mkdir -p "$DIR/templates" "$DIR/logs"; chmod 700 "$DIR"
     cp "$REPO"/tommy-teams/*.py "$DIR/"
     cp "$REPO"/tommy-teams/templates/* "$DIR/templates/"
     [[ -e "$DIR/lines.json" ]] || cp "$REPO/tommy-teams/lines.json" "$DIR/"
     BOT_UPN="$BOT_UPN" OWNER_UPN="$OWNER_UPN" OWNER_FULL="$OWNER_FULL" OWNER_NAME="$OWNER_NAME" BOT_FULL="$BOT_FULL" \
-    BOT_NAME="$BOT_NAME" ORG="$ORG" TENANT="$TENANT" CLIENT="$CLIENT" LABEL="$LABEL" HERMES="$HERMES" \
+    BOT_NAME="$BOT_NAME" ORG="$ORG" TENANT="$TENANT" CLIENT="$CLIENT" LABEL="$LABEL" HERMES="$HERMES" OWNER_MS="$OWNER_MS" \
     /usr/bin/python3 -I - "$DIR/config.json" "$REPO/tommy-teams/config.example.json" <<'PY'
 import json, os, re, sys
 path, example = sys.argv[1], sys.argv[2]
@@ -85,19 +124,19 @@ names = [e["BOT_NAME"].lower()] + ([short] if short != e["BOT_NAME"].lower() els
 cfg.update({"tenant_id": e["TENANT"], "client_id": e["CLIENT"], "tommy_upn": e["BOT_UPN"].lower(), "owner_upn": e["OWNER_UPN"].lower(),
             "owner_name": e["OWNER_NAME"], "owner_full_name": e["OWNER_FULL"] or e["OWNER_NAME"], "bot_name": e["BOT_NAME"],
             "bot_full_name": e["BOT_FULL"] or e["BOT_NAME"], "org_name": e["ORG"], "service_label": e["LABEL"],
-            "hermes_bin": e["HERMES"], "own_tools": "ms365_" + re.sub(r"[^a-z0-9]", "_", e["BOT_UPN"].split("@")[0].lower())})
+            "hermes_bin": e["HERMES"], "owner_ms365": e["OWNER_MS"] or "ms365", "own_tools": "ms365_" + re.sub(r"[^a-z0-9]", "_", e["BOT_UPN"].split("@")[0].lower())})
 cfg.setdefault("names", names)
 json.dump(cfg, open(path, "w"), indent=2)
 PY
     chmod 600 "$DIR/config.json"
-    echo "   wrote $DIR/config.json"
+    echo "   wrote $DIR/config.json (the owner's own Microsoft 365 connector: ${OWNER_MS:-none found, set to ms365})"
   fi
 fi
 
 [[ -f "$DIR/config.json" || $DRY -eq 1 ]] || fail "No $DIR/config.json yet. Run: ./setup.sh files"
 BOT_UPN="${BOT_UPN:-$(cfg tommy_upn)}"; LABEL="${LABEL:-$(cfg service_label)}"; LABEL="${LABEL:-com.tommy-teams.watcher}"
 export MS365_TENANT_ID="${TENANT:-$(cfg tenant_id)}" MS365_CLIENT_ID="${CLIENT:-$(cfg client_id)}"
-OWN="$(cfg own_tools)"; GUEST="$(cfg guest_profile)"; RO="$(cfg ro_profile)"; RW="$(cfg rw_profile)"
+OWN="$(cfg own_tools)"; [[ -n "$OWN" || -z "$BOT_UPN" ]] || OWN="$(key_for "$BOT_UPN")"; GUEST="$(cfg guest_profile)"; RO="$(cfg ro_profile)"; RW="$(cfg rw_profile)"
 GUEST="${GUEST:-tommyguest}"; RO="${RO:-tommyro}"; RW="${RW:-tommyrw}"
 
 # ---------------------------------------------------------------- 2. Hermes plugins and the health check
@@ -126,7 +165,8 @@ fi
 # ---------------------------------------------------------------- 3. the assistant's mailbox, calendar and files
 if want connect; then
   say "3. Connect $BOT_UPN to Hermes (first sign-in: a code to enter on Microsoft's page)"
-  if "$HERMES" mcp list 2>/dev/null | grep "$OWN" >/dev/null; then
+  LISTED="$("$HERMES" mcp list 2>/dev/null || true)"
+  if [[ -n "$OWN" ]] && grep -qw -- "$OWN" <<<"$LISTED"; then
     echo "   $OWN is already connected. To sign in again: bash microsoft/ms365-setup.sh --user $BOT_UPN --login-only"
   else
     run bash "$REPO/microsoft/ms365-add-account.sh" "$BOT_UPN"
@@ -139,7 +179,9 @@ if want profiles; then
   for p in "$GUEST" "$RO" "$RW"; do
     [[ -d "$HERMES_HOME_DIR/profiles/$p" ]] || run "$HERMES" profile create "$p" --no-skills --no-alias
   done
-  run "$HPY" "$DIR/tools_sync.py"
+  # Hermes' Python first; the Mac's own if that one cannot run it (tools_sync.py finds Hermes' packages itself).
+  run "$HPY" "$DIR/tools_sync.py" || run /usr/bin/python3 "$DIR/tools_sync.py" \
+    || fail "The profiles could not be filled (see the message above). They exist but are empty; fix that, then: ./setup.sh profiles"
   run "$HERMES" gateway restart
   echo "   The gateway can take over a minute to come back."
 fi
@@ -157,6 +199,7 @@ if want service; then
   say "6. Background service ($LABEL)"
   PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
   if [[ $DRY -eq 1 ]]; then echo "   would write $PLIST and start it"; else
+    launchctl print "gui/$(id -u)" >/dev/null 2>&1 || fail "This Mac user has no desktop session. Log in to the Mac as $(id -un) and run: ./setup.sh service"
     sed -e "s|__HOME__|$HOME|g" -e "s|__DIR__|$DIR|g" -e "s|__LABEL__|$LABEL|g" -e "s|__LANG__|${LANG:-en_US.UTF-8}|g" \
       "$DIR/templates/watcher.plist.template" > "$PLIST"
     launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
@@ -176,5 +219,5 @@ say "Done"
 cat <<TXT
 The owner now sends the assistant a private Teams message to start. From there the owner sets who else
 may talk to it, in plain words or with /help. Everyone else starts with no access to the owner's tools.
-After the owner's Hermes connectors change:  $HPY $DIR/tools_sync.py  then  hermes gateway restart
+After the owner's Hermes connectors change:  ./setup.sh profiles   (rebuilds the profiles and restarts the gateway)
 TXT
