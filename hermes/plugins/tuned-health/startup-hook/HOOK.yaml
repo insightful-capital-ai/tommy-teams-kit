@@ -1,0 +1,4 @@
+name: tuned-health
+description: Run the plugin and connector health check each time the gateway starts
+events:
+  - gateway:startup

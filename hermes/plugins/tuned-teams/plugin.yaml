@@ -1,0 +1,9 @@
+name: tuned-teams
+version: 0.2.0
+description: >
+  Cards in Microsoft Teams for choosing the model, thinking effort and reply speed
+  (/model, /reasoning, /fast), plus short names such as "/model chatgpt". Also lets
+  Hermes's own cards (approval buttons) send on Teams SDK 2.1.
+tags: [gateway, teams]
+provides_hooks:
+  - pre_gateway_dispatch

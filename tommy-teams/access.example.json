@@ -1,0 +1,33 @@
+{
+  "paused": false,
+  "private": "on",
+  "admins": ["admin@example.com"],
+  "allowed": ["admin@example.com"],
+  "trusted": [],
+  "blocked": [],
+  "muted_chats": [],
+  "approved_chats": [],
+  "tell_denied": false,
+  "levels": {"person@example.com": 3},
+  "chat_levels": {"19:CHAT_ID@thread.v2": 2},
+  "chat_names": {"19:CHAT_ID@thread.v2": "Owner/Assistant"},
+  "default_level": 2,
+  "group_default": 2,
+  "mailbox": ["person@example.com"],
+  "rules": {
+    "*": ["A standing rule the owner agreed with Tommy, applied in every chat."],
+    "19:CHAT_ID@thread.v2": ["A rule for this chat only."]
+  },
+  "tools": {
+    "chat:19:CHAT_ID@thread.v2": ["mailbox"],
+    "level:3": ["calendar"]
+  },
+  "act": {
+    "person@example.com": {
+      "tools": ["mailbox", "calendar"],
+      "where": "with_owner",
+      "since": 0,
+      "brief": ["~/.hermes/path/to/notes.md"]
+    }
+  }
+}

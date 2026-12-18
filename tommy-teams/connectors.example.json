@@ -1,0 +1,27 @@
+{
+  "_about": "Optional. Copy to connectors.json and list your own Hermes connectors by their key in config.yaml. Rerun tools_sync.py afterwards.",
+  "names": {
+    "accounts": [
+      "your accounting system",
+      "{OWNER}'s accounting system",
+      [
+        "accounts",
+        "accounting",
+        "the books"
+      ]
+    ]
+  },
+  "safe_write": {
+    "accounts": [
+      "create_contact",
+      "update_contact"
+    ]
+  },
+  "extra_read": {
+    "accounts": [
+      "report_summary"
+    ]
+  },
+  "ms365_family": [],
+  "covers": {}
+}

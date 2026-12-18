@@ -1,0 +1,8 @@
+name: tuned-health
+version: 0.1.0
+description: >
+  Checks that Hermes's plugins and connectors still work, at every gateway start and after
+  every Hermes update, and writes a repair brief for anything that fails. /health in chat.
+tags: [health, monitoring]
+provides_hooks:
+  - pre_gateway_dispatch

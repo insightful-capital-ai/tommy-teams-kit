@@ -1,0 +1,30 @@
+{
+  "on_it": [
+    "On it. This one needs a bit more time.",
+    "Got it, working on it now. I'll post back here when it's done.",
+    "Yep, on it. It's a bigger job, so give me a few minutes.",
+    "Leave it with me. I'll come back here once it's done.",
+    "Started on this. It's a longer one, so I'll report back here.",
+    "On it now. I'll check in here if it runs long.",
+    "Got it. I'm going through it properly, so it'll take a bit longer.",
+    "No worries, on it. Back to you here when I'm done.",
+    "Righto, I'm onto it. This one needs a bit of digging.",
+    "Working on this now. I'll let you know here as soon as I have it.",
+    "Yep, got it. Give me a few minutes on this one.",
+    "On it. I'll come back with what I find."
+  ],
+  "still_working": [
+    "Still on this. About {mins} minutes in.",
+    "Still working on it, {mins} minutes so far. I'll post here as soon as it's done.",
+    "Haven't forgotten this one. {mins} minutes in and still going.",
+    "Quick check-in: still working, {mins} minutes in and {steps} steps done so far.",
+    "Still going. That's {steps} steps done in {mins} minutes, with more to come.",
+    "Still at it, about {mins} minutes in. Say stop if you'd rather I drop it.",
+    "Checking in so you know I'm still on it. {mins} minutes so far.",
+    "This one's still running, {mins} minutes in. Back here when it's finished."
+  ],
+  "slow_step": [
+    "Still running, {mins} minutes in. The step I'm on has been going for {quiet} minutes. Say stop if you want me to drop it.",
+    "{mins} minutes in. Nothing new has come back in the last {quiet} minutes, so this step is a slow one. Say stop and I'll drop it."
+  ]
+}

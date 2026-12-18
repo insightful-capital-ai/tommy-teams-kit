@@ -1,0 +1,16 @@
+# Never commit sign-ins, live state or logs
+token.json
+state.json
+access.json
+checkup-state.json
+*.lock
+logs/
+tmp/
+.env
+auth.json
+*.bak*
+__pycache__/
+*.pyc
+.DS_Store
+.token-cache.json
+.selected-account.json

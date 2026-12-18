@@ -1,0 +1,14 @@
+{
+  "name": "tuned-health",
+  "label": "Health",
+  "description": "Shows whether each plugin and connector is working, what failed after an update, and where to look to fix it",
+  "icon": "Heart",
+  "version": "0.1.0",
+  "tab": {
+    "path": "/health-checks",
+    "position": "after:logs"
+  },
+  "entry": "dist/index.js",
+  "css": "dist/style.css",
+  "api": "plugin_api.py"
+}

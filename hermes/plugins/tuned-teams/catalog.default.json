@@ -1,0 +1,33 @@
+{
+  "_about": "The short list of models people can pick in chat. To change it, copy this file to ~/.hermes/tuned-teams/catalog.json and edit the copy (a reinstall keeps it). Tommy reads the same list.",
+  "models": [
+    {
+      "key": "claude",
+      "label": "Claude Opus 5.5",
+      "maker": "Anthropic",
+      "provider": "anthropic",
+      "model": "claude-opus-5-5",
+      "aliases": ["claude", "opus"]
+    },
+    {
+      "key": "chatgpt",
+      "label": "ChatGPT (GPT-6.2 Sol)",
+      "maker": "OpenAI",
+      "provider": "openai-codex",
+      "model": "gpt-6.2-sol",
+      "aliases": ["chatgpt", "gpt", "openai"]
+    }
+  ],
+  "effort": [
+    {"value": "low", "label": "Low"},
+    {"value": "medium", "label": "Medium"},
+    {"value": "high", "label": "High"},
+    {"value": "max", "label": "Max"}
+  ],
+  "speed": [
+    {"value": "normal", "label": "Normal"},
+    {"value": "fast", "label": "Fast"}
+  ],
+  "card_platforms": ["teams"],
+  "shortcut_commands": true
+}

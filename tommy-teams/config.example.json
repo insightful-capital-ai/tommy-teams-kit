@@ -1,0 +1,22 @@
+{
+  "tenant_id": "00000000-0000-0000-0000-000000000000",
+  "client_id": "00000000-0000-0000-0000-000000000000",
+  "tommy_upn": "tommy@example.com",
+  "owner_upn": "alex@example.com",
+  "owner_name": "Alex",
+  "owner_full_name": "Alex Carter",
+  "bot_name": "Tommy",
+  "bot_full_name": "Tommy Hale",
+  "org_name": "Example Co",
+  "tone": "a relaxed workplace tone",
+  "names": ["tommy", "tom"],
+  "own_tools": "ms365_tommy",
+  "owner_ms365": "ms365",
+  "service_label": "com.tommy-teams.watcher",
+  "hermes_bin": "~/.local/bin/hermes",
+  "guest_profile": "tommyguest",
+  "ro_profile": "tommyro",
+  "rw_profile": "tommyrw",
+  "scopes": "User.Read User.ReadBasic.All Chat.ReadBasic Chat.Read ChatMember.Read ChatMessage.Send Chat.ReadWrite Presence.ReadWrite offline_access",
+  "nicknames": {}
+}
