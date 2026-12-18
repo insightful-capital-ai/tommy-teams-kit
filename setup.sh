@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # setup.sh: put an assistant like Tommy on this Mac, for any Microsoft 365 account and any owner.
 #
-#   ./setup.sh              ask for the details, then run every step
+#   ./setup.sh              ask for the details, then run every step. Run it again after a stop: it keeps
+#                           the saved details and skips the sign-ins that are already done
 #   ./setup.sh --dry-run    show what each step would do and change nothing
-#   ./setup.sh <step>       run one step again: files | plugins | connect | profiles | login | service | check
+#   ./setup.sh <step>       run one step again: files | plugins | connect | login | profiles | service | check
 #   Answers can be given ahead of time as SETUP_<config key>=value, e.g. SETUP_tommy_upn=robin@contoso.com
 #
 # Run it as the Mac user who owns Hermes, logged in at that Mac (not with sudo, not from another account).
@@ -23,7 +24,7 @@ for a in "$@"; do
   case "$a" in
     --dry-run) DRY=1 ;;
     files|plugins|connect|profiles|login|service|check|all) STEP="$a" ;;
-    -h|--help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "Unknown option: $a" >&2; exit 2 ;;
   esac
 done
@@ -36,7 +37,7 @@ cfg()  { /usr/bin/python3 -I -c 'import json,sys; print(json.load(open(sys.argv[
 ask()  { # ask <config key> <question> <default>
   local cur ans="" env="SETUP_$1"; cur="$(cfg "$1")"; cur="${cur:-$3}"
   if [[ -n "${!env:-}" ]]; then printf '%s' "${!env}"; return; fi      # answered ahead of time: SETUP_<key>=value
-  if [[ -t 0 ]]; then read -r -p "$2${cur:+ [$cur]}: " ans || true; fi
+  if [[ -t 0 && $SAVED -eq 0 ]]; then read -r -p "$2${cur:+ [$cur]}: " ans || true; fi
   printf '%s' "${ans:-$cur}"
 }
 
@@ -84,8 +85,11 @@ PY
 }
 
 # ---------------------------------------------------------------- 1. files and settings
+SAVED=0   # 1 = a full run found complete settings from an earlier run, so it does not ask again
+if [[ "$STEP" == "all" && -n "$(cfg tommy_upn)" && -n "$(cfg owner_upn)" && -n "$(cfg tenant_id)" && -n "$(cfg client_id)" ]]; then SAVED=1; fi
 if want files; then
   say "1. Files and settings ($DIR)"
+  [[ $SAVED -eq 0 ]] || echo "   keeping the saved settings for $(cfg tommy_upn) (to change them: ./setup.sh files)"
   if true; then
     BOT_UPN="$(ask tommy_upn "The assistant's Microsoft 365 account" "")"
     OWNER_UPN="$(ask owner_upn "The owner's Microsoft 365 account" "")"
@@ -173,9 +177,18 @@ if want connect; then
   fi
 fi
 
-# ---------------------------------------------------------------- 4. the limited Hermes profiles
+# ---------------------------------------------------------------- 4. the Teams sign-in
+if want login; then
+  say "4. Sign the watcher in to Teams as $BOT_UPN (second sign-in, same kind of code)"
+  echo "   Straight after the first one, so the browser is usually still signed in and only wants the code."
+  if [[ -f "$DIR/token.json" && "$STEP" == "all" ]]; then echo "   already signed in (to redo it: ./setup.sh login)"
+  else run /usr/bin/python3 -I "$DIR/tommy.py" login; fi
+  run /usr/bin/python3 -I "$DIR/tommy.py" whoami
+fi
+
+# ---------------------------------------------------------------- 5. the limited Hermes profiles
 if want profiles; then
-  say "4. Hermes profiles for other people ($GUEST, $RO, $RW)"
+  say "5. Hermes profiles for other people ($GUEST, $RO, $RW)"
   for p in "$GUEST" "$RO" "$RW"; do
     [[ -d "$HERMES_HOME_DIR/profiles/$p" ]] || run "$HERMES" profile create "$p" --no-skills --no-alias
   done
@@ -184,14 +197,6 @@ if want profiles; then
     || fail "The profiles could not be filled (see the message above). They exist but are empty; fix that, then: ./setup.sh profiles"
   run "$HERMES" gateway restart
   echo "   The gateway can take over a minute to come back."
-fi
-
-# ---------------------------------------------------------------- 5. the Teams sign-in
-if want login; then
-  say "5. Sign the watcher in to Teams as $BOT_UPN (second sign-in, same kind of code)"
-  if [[ -f "$DIR/token.json" && "$STEP" == "all" ]]; then echo "   already signed in (to redo it: ./setup.sh login)"
-  else run /usr/bin/python3 -I "$DIR/tommy.py" login; fi
-  run /usr/bin/python3 -I "$DIR/tommy.py" whoami
 fi
 
 # ---------------------------------------------------------------- 6. the background service

@@ -34,15 +34,21 @@ An organisation that already has such an app can reuse it for every assistant: o
 
 It asks for the two accounts, the names, the company, the tenant ID and the client ID, then runs seven steps. It also looks in the Hermes config for the owner's own Microsoft 365 connector and offers what it finds. `./setup.sh --dry-run` shows what would happen and changes nothing. Any step can be run again by name, for example `./setup.sh login`.
 
+Both sign-ins come early, one straight after the other, so the person signing in is only needed for the first few minutes. Everything after step 4 runs unattended.
+
+If it stops partway, fix the cause and run `./setup.sh` again. It keeps the details already given, skips the sign-ins that are already done, and repeats the rest.
+
 | Step | What it does | What it changes |
 |---|---|---|
 | `files` | Copies the watcher and writes `config.json` | `~/tommy-teams/` |
 | `plugins` | Installs and enables `tuned-teams` and `tuned-health`, lists the watcher's self-test | `~/.hermes/plugins/`, `~/.hermes/hooks/`, `~/.hermes/tuned-health/units.json` |
 | `connect` | Connects the assistant's mailbox, calendar and files to Hermes. **First sign-in.** Tests the connection, switching to the Mac's own Node if Hermes' Node gets no answer. Restarts the gateway | `~/.hermes/config.yaml` (one `ms365_<name>` entry), `~/.hermes/ms365/<name>/` |
-| `profiles` | Creates the three limited Hermes profiles and fills them from the owner's connectors. Restarts the gateway | `~/.hermes/profiles/tommyguest`, `tommyro`, `tommyrw` |
 | `login` | Signs the watcher in to Teams. **Second sign-in** | `~/tommy-teams/token.json` |
+| `profiles` | Creates the three limited Hermes profiles and fills them from the owner's connectors. Restarts the gateway | `~/.hermes/profiles/tommyguest`, `tommyro`, `tommyrw` |
 | `service` | Installs and starts the launchd service | `~/Library/LaunchAgents/<label>.plist` |
 | `check` | Runs the watcher's 220 rule tests and the health check | nothing |
+
+**Why two sign-ins.** The Microsoft 365 connector and the Teams watcher are separate programs. The connector keeps its sign-in in its own encrypted store and has no way to hand it to another program, so the watcher needs one of its own. The second one is usually just the code: the browser is still signed in from the first.
 
 For each sign-in the script shows a short code. The account's owner opens Microsoft's sign-in page, enters the code and signs in as the assistant's account. The password is typed on Microsoft's page, never into the script, and the script refuses a sign-in from any other account.
 
@@ -87,7 +93,7 @@ The gateway restarts twice (in `connect` and in `profiles`), and each restart ca
 - **`profiles` says PyYAML was not found.** `tools_sync.py` needs the YAML library that comes with Hermes. It looks in this Python, then asks Hermes' own start-up module, then searches `~/.hermes` for it. If all three miss, run it with the Python Hermes uses, which is the first item printed by `hermes --print-runtime-command`. Until this step succeeds the three profiles exist but are empty, so only the owner gets anything useful.
 - **A sign-in ends on "Approval required".** Do not submit the request. The app registration is missing a permission or the organisation's consent; see the section above. The second sign-in asks for `Chat.Read`, `ChatMember.Read` and `Presence.ReadWrite`, which the first does not, so it can appear at either one.
 - **`service` says there is no desktop session.** Log in to the Mac as the user who owns Hermes and run `./setup.sh service` there.
-- **Any step can be run again by name.** They are safe to repeat: `connect` skips an account that is already connected, and `login` only asks for a new code when run by name.
+- **After any stop, run `./setup.sh` again.** It does not ask for the details twice, `connect` skips an account that is already connected and `login` skips a watcher that is already signed in. A single step can also be run by name; `./setup.sh login` always asks for a new code.
 
 ## The Teams bot app (optional, separate)
 
