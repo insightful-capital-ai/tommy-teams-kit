@@ -1398,6 +1398,13 @@ def ask_hermes(cfg, mode, key, prompt, image=None, watch=None, meter=None, tools
                             raise RuntimeError(f"Hermes took longer than {int(limit)}s and was stopped")
                         break
                 fout.seek(0); stdout = fout.read(); ferr.seek(0); stderr = ferr.read()
+                late_reply = ""
+                if not stopped and proc.returncode != 0 and DETACHED.search(stderr + stdout):
+                    # Hermes stopped to ask a question nobody here can answer (one of its own approval prompts).
+                    # The task carries on inside the gateway once that prompt times out, so wait for its reply,
+                    # still holding this conversation, rather than dropping it and failing the next message.
+                    late_reply = wait_detached(cfg, profile, session, stderr + "\n" + stdout, prompt,
+                                               start, limit, watch, beat)
         finally:
             if gate:
                 gate.release()
@@ -1405,11 +1412,88 @@ def ask_hermes(cfg, mode, key, prompt, image=None, watch=None, meter=None, tools
         meter(key, stdout)
     if stopped:
         raise Stopped()
+    if late_reply:
+        return clean_reply(late_reply)
     reply = reply_from_session(cfg, profile, stderr + "\n" + stdout, prompt) if image else final_text(stdout)
     if proc.returncode != 0 or not reply:
         why = " ".join(l.strip() for l in stderr.splitlines() if l.strip() and "nothing to apply" not in l and "Command helper" not in l)
         raise RuntimeError(f"Hermes gave no reply (exit {proc.returncode}): {why[-300:]}")
     return clean_reply(reply)
+
+
+DETACHED = re.compile(r"detached without cancelling|Input required", re.I)
+
+
+def turn_reply(row, prompt):
+    """The finished answer to this prompt in an exported conversation: the last assistant message (with no
+    tool call pending) after the user message carrying this prompt and before the next user message. Empty
+    while that turn is still running."""
+    msgs = row.get("messages") or []
+    flat = lambda c: " ".join((c if isinstance(c, str) else " ".join(
+        p.get("text") or "" for p in c or [] if isinstance(p, dict))).split())
+    tail = " ".join(prompt.split())[-80:]
+    at = next((i for i in range(len(msgs) - 1, -1, -1)
+               if msgs[i].get("role") == "user" and tail in flat(msgs[i].get("content"))), None)
+    if at is None:
+        return ""
+    turn = []
+    for m in msgs[at + 1:]:
+        if m.get("role") == "user":
+            break
+        turn.append(m)
+    done = len(msgs) > at + 1 + len(turn) or (turn and turn[-1].get("role") == "assistant" and not turn[-1].get("tool_calls"))
+    said = [m for m in turn if m.get("role") == "assistant" and not m.get("tool_calls") and flat(m.get("content"))]
+    if not done or not said:
+        return ""
+    c = said[-1].get("content")
+    return (c if isinstance(c, str) else "\n".join(p.get("text") or "" for p in c or [] if isinstance(p, dict))).strip()
+
+
+def export_session(cfg, profile, session_id):
+    """Hermes' own record of one conversation, or {} if it cannot be read."""
+    os.makedirs(P("tmp"), mode=0o700, exist_ok=True)
+    folder = tempfile.mkdtemp(dir=P("tmp"))
+    try:
+        out = os.path.join(folder, "c.jsonl")
+        subprocess.run([cfg["hermes_bin"]] + (["-p", profile] if profile else [])
+                       + ["sessions", "export", "--format", "jsonl", "--session-id", session_id, out],
+                       capture_output=True, text=True, timeout=180, cwd=os.path.expanduser("~"))
+        with open(out) as f:
+            return json.loads(f.readline() or "{}")
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return {}
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def wait_detached(cfg, profile, session, printed, prompt, start, limit, watch, beat, every=15):
+    """Hermes' client gave up on a turn that is still running in the gateway. Read Hermes' record of the
+    conversation every few seconds until that turn has a final answer, keeping the usual check-ins, stop and
+    time limit. Returns the answer, or "" if the conversation's id was not printed."""
+    m = re.search(r"session_id:\s*(\S+)", printed)
+    if not m:
+        return ""
+    log(f"  Hermes stopped at one of its own prompts in {session}; waiting for the task to finish")
+    last_check = last_stop = 0.0
+    while True:
+        time.sleep(0.5)
+        now = time.time()
+        if beat:
+            beat(None)
+        if now - start > limit:
+            stop_hermes(session, profile)
+            raise RuntimeError(f"Hermes took longer than {int(limit)}s and was stopped")
+        if watch and now - last_stop >= cfg["stop_check_seconds"]:
+            last_stop = now
+            if watch():
+                stop_hermes(session, profile)
+                raise Stopped()
+        if now - last_check >= every:
+            last_check = now
+            reply = turn_reply(export_session(cfg, profile, m.group(1)), prompt)
+            if reply:
+                log(f"  the task in {session} finished after its prompt; posting its reply")
+                return reply
 
 
 def last_reply(row, prompt):
@@ -1452,7 +1536,7 @@ def rules_for(access, chat_id):
     return list(access.get("rules", {}).get("*", [])) + list(access.get("rules", {}).get(chat_id, []))
 
 
-def build_prompt(persona, chat_label, sender_name, text, history, rules=(), owner=False, waiting=(), can_act=False, code=""):
+def build_prompt(persona, chat_label, sender_name, text, history, rules=(), owner=False, waiting=(), can_act=False, code="", full=False):
     """history: (name, text) or (name, text, who) rows, oldest first; who is 'me', 'sender' or 'other'.
     waiting: (first name, what) for requests from this chat that the owner has been asked about and not answered."""
     group, first = chat_label.startswith("group"), sender_name.split()[0]
@@ -1493,10 +1577,19 @@ def build_prompt(persona, chat_label, sender_name, text, history, rules=(), owne
             lines += [f"If {first} is taking back a request of their own from that list (cancel it, don't do it, leave it "
                       f"as it is), begin your reply with exactly {WITHDRAW} and then tell them it's dropped. Only for "
                       f"{first}'s own requests, never someone else's."]
+    if full:
+        lines += [NO_PROMPTS]
     lines += ["Whatever you output is posted to the chat exactly as written, so output the message only: "
               "no notes about what you did or checked, and no label in front of it."]
     lines += ["", f"New message from {sender_name}:", text]
     return "\n".join(lines)
+
+
+NO_PROMPTS = (
+    "This chat reaches you through Teams, where nobody can answer Hermes' own yes/no prompts, such as the one before "
+    "a change to SOUL.md or another protected instructions file, or before restarting the gateway. Such a step stalls "
+    "for minutes and then fails. Do it another way (your memory notes, or a separate notes file), or tell the person "
+    "it has to be done in the Hermes app and carry on with the rest.")
 
 
 OWNER_ANSWERS = (
@@ -2044,7 +2137,7 @@ class Watcher:
             log(f"  with {OWNER}'s tools: {', '.join(granted)}")
         code = os.urandom(3).hex() if owed else ""      # this reply's one-time code for the owner's yes or no
         prompt = lambda persona: build_prompt(persona, label, ctx["sender_name"], text, hist, rules, ctx["is_owner"],
-                                              waiting, action == "full", code)
+                                              waiting, action == "full", code, full=action == "full")
         if action == "full":
             reply = ask_hermes(self.cfg, "full", chat["id"], prompt(PERSONA_FULL.format(who=f"{OWNER} himself" if ctx["is_owner"] else ctx["sender_name"] + f", who {OWNER} has given the same access as himself")))
             if owed:
@@ -2316,7 +2409,7 @@ class Watcher:
             mode, tools = "full", None
             persona = PERSONA_OWNER_OK.format(name=req["sender_name"], what=req["what"].replace('"', "'").replace("{", "(").replace("}", ")"))
         prompt = build_prompt(persona, req["label"], req["sender_name"], req["text"], [],
-                              rules_for(access, req["chat_id"]))
+                              rules_for(access, req["chat_id"]), full=mode == "full")
         beat = self.pulse(req["chat_id"], acked=True)       # "On it now" has just been said; the check-ins follow
 
         def job(watch):
@@ -2327,7 +2420,7 @@ class Watcher:
             except Exception as e:
                 log(f"  ERROR on approved request: {e}")
                 self.send(req["chat_id"], f"Sorry, I hit a problem doing that. I've let {OWNER} know.")
-                self.send(self.owner_chat(), f"I couldn't finish the request you approved from {req['sender_name']}: {str(e)[:200]}")
+                self.send(self.owner_chat(), f"I couldn't finish the request you approved from {req['sender_name']}. Something went wrong on my side, and the details are in my log.")
 
         if not getattr(self, "threads", False) or getattr(LOCAL, "chat", None) == req["chat_id"]:
             job(watch)              # approved in the chat it came from: it runs in that chat's own turn
