@@ -45,7 +45,7 @@ If it stops partway, fix the cause and run `./setup.sh` again. It keeps the deta
 | `connect` | Connects the assistant's mailbox, calendar and files to Hermes. **First sign-in.** Tests the connection, switching to the Mac's own Node if Hermes' Node gets no answer. Restarts the gateway | `~/.hermes/config.yaml` (one `ms365_<name>` entry), `~/.hermes/ms365/<name>/` |
 | `login` | Signs the watcher in to Teams. **Second sign-in** | `~/tommy-teams/token.json` |
 | `profiles` | Creates the three limited Hermes profiles and fills them from the owner's connectors. Restarts the gateway | `~/.hermes/profiles/tommyguest`, `tommyro`, `tommyrw` |
-| `voice` | Speaks a test sentence with the Mac's voice and checks Hermes' speech-to-text writes it back, so voice messages sent in Teams get transcribed. Only reports: if it fails, setup carries on and says what to switch on | nothing |
+| `voice` | Speaks a test sentence with the Mac's voice and checks Hermes' speech-to-text writes it back, so voice messages sent in Teams get transcribed. If it fails, switches speech-to-text on, installs Local Whisper and tests again. A cloud provider already chosen in Hermes is left alone | `~/.hermes/config.yaml` (`stt.enabled`, `stt.provider: local`), Hermes' Python packages (`faster-whisper`) |
 | `service` | Installs and starts the launchd service | `~/Library/LaunchAgents/<label>.plist` |
 | `check` | Runs the watcher's 302 rule tests and the health check | nothing |
 
@@ -67,11 +67,9 @@ The gateway restarts twice (in `connect` and in `profiles`), and each restart ca
 
 Anyone the rules let through can send the assistant a Teams voice message instead of typing. The watcher downloads the clip, transcribes it on this Mac with Hermes' own speech-to-text (`transcribe.py`), and answers the words as if they had been typed; the reply shows it was a voice message. A clip from someone the rules would ignore is never downloaded.
 
-This needs Hermes' speech-to-text switched on. The `voice` step and the health check (`voice` line) test it with a spoken sample. If they say it doesn't work:
+This needs Hermes' speech-to-text, and setup does it: the `voice` step tests with a spoken sample and, if that fails, runs `hermes config set stt.enabled true`, `hermes config set stt.provider local` and `hermes pm install --extra stt-whisper` (Local Whisper: free, runs on the Mac, no account or subscription; the model, about 150 MB, downloads on first use), then tests again. If the owner has already chosen a cloud provider in Hermes (Groq or OpenAI, which need their own paid API key; a ChatGPT subscription is not used), setup leaves it alone. No restart is needed: each clip is transcribed in its own process.
 
-1. As the Mac user who owns Hermes, run `hermes tools`, choose **Speech-to-Text**, then **Local Whisper**. It is free and runs on the Mac; the model (about 150 MB) downloads on first use. A cloud provider works too: put `GROQ_API_KEY` or `VOICE_TOOLS_OPENAI_KEY` in `~/.hermes/.env` and set `stt.provider` in `~/.hermes/config.yaml`.
-2. Check `stt.enabled` is `true` in `~/.hermes/config.yaml`.
-3. Run `./setup.sh voice` again. No restart is needed: each clip is transcribed in its own process.
+The health check has a `voice` line, so a Hermes update that breaks it shows up. If it ever stops working, run `./setup.sh voice` again; to do it by hand, run `hermes tools`, choose **Speech-to-Text**, then **Local Whisper**.
 
 To test by hand: `python3 -I ~/tommy-teams/transcribe.py --selftest` (or `transcribe.py <file.m4a>` for a real clip). A message that could not be transcribed reaches the assistant as "[voice message that could not be transcribed]", and `logs/tommy.log` says why.
 

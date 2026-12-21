@@ -16,7 +16,8 @@ hermes_env.need("yaml")                                        # makes Hermes' o
 
 SAMPLE = "Please check the calendar for Thursday afternoon."
 HEARD = ("calendar", "thursday")                               # words that must come back for the self-test to pass
-FIX = ("Hermes has no working speech-to-text. Switch it on as the Mac user who owns Hermes: run `hermes tools`, "
+FIX = ("Hermes has no working speech-to-text. Run `./setup.sh voice` from the kit, which switches it on and installs "
+       "Local Whisper. By hand, as the Mac user who owns Hermes: run `hermes tools`, "
        "choose Speech-to-Text, then Local Whisper (free, runs on this Mac; about 150 MB on first use). A cloud "
        "provider also works: put GROQ_API_KEY or VOICE_TOOLS_OPENAI_KEY in ~/.hermes/.env and set stt.provider in "
        "~/.hermes/config.yaml. Also check that stt.enabled is true there. Then run this again.")

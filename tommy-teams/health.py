@@ -141,8 +141,8 @@ def _model_list():
 
 
 @report.check("voice", f"Voice messages sent to {BOT} in Teams can be transcribed",
-              fix="Run `python3 -I transcribe.py --selftest` in the watcher's folder and follow what it says. Usually "
-                  "Hermes' speech-to-text is off: run `hermes tools`, choose Speech-to-Text, then Local Whisper.")
+              fix="Run `./setup.sh voice` from the kit: it switches speech-to-text on and installs Local Whisper. By hand: "
+                  "run `hermes tools`, choose Speech-to-Text, then Local Whisper.")
 def _voice():
     import json
     done = subprocess.run([sys.executable, "-I", str(HERE / "transcribe.py"), "--selftest"], capture_output=True,

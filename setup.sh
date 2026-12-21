@@ -200,17 +200,40 @@ if want profiles; then
 fi
 
 # ---------------------------------------------------------------- 6. voice messages
+# Teams voice messages are transcribed on this Mac by Hermes' own speech-to-text. This step tests it with a spoken
+# sample; if that fails it switches speech-to-text on and installs Local Whisper (free, runs here, no account),
+# then tests again. A cloud provider the owner already chose in Hermes is left as it is.
+voice_test() { (cd "$HOME" && "$HPY" -I "$DIR/transcribe.py" --selftest 2>&1); }
+voice_said() { sed -n 's/^TOMMY_STT //p' <<<"$1" | /usr/bin/python3 -I -c 'import json,sys,textwrap; r=json.load(sys.stdin); print(textwrap.fill(("heard \""+r["transcript"]+"\" ("+str(r.get("provider"))+")") if r.get("success") else (r.get("error") or ""), 100, initial_indent="   ", subsequent_indent="   "))' 2>/dev/null || tail -5 <<<"$1" | sed 's/^/   /'; }
 if want voice; then
   say "6. Voice messages (Hermes' speech-to-text)"
   echo "   Speaks a short test sentence with the Mac's own voice and checks Hermes writes it back."
-  if [[ $DRY -eq 1 ]]; then echo "   would run: $HPY -I $DIR/transcribe.py --selftest"
-  elif OUT="$(cd "$HOME" && "$HPY" -I "$DIR/transcribe.py" --selftest 2>&1)"; then
-    echo "   works: $(sed -n 's/^TOMMY_STT //p' <<<"$OUT" | /usr/bin/python3 -I -c 'import json,sys; r=json.load(sys.stdin); print("heard \""+r["transcript"]+"\" ("+str(r.get("provider"))+")")' 2>/dev/null || echo ok)"
+  if [[ $DRY -eq 1 ]]; then
+    echo "   would run: $HPY -I $DIR/transcribe.py --selftest"
+    echo "   and if that fails: $HERMES config set stt.enabled true; $HERMES config set stt.provider local (only if no provider is chosen);"
+    echo "                      $HERMES pm install --extra stt-whisper; then test again"
+  elif OUT="$(voice_test)"; then
+    echo "   works:"; voice_said "$OUT"
   else
-    echo "   Voice messages will NOT be transcribed yet (everything else still works):"
-    sed -n 's/^TOMMY_STT //p' <<<"$OUT" | /usr/bin/python3 -I -c 'import json,sys,textwrap; print(textwrap.fill(json.load(sys.stdin).get("error") or "", 100, initial_indent="   ", subsequent_indent="   "))' 2>/dev/null \
-      || tail -5 <<<"$OUT" | sed 's/^/   /'
-    echo "   When that is done: ./setup.sh voice"
+    PROVIDER="$("$HERMES" config get stt.provider 2>/dev/null | tail -1 | tr -d '[:space:]"' || true)"
+    [[ "$PROVIDER" =~ ^[a-z_]+$ ]] || PROVIDER=""          # "Config key not set: ..." means none chosen
+    case "$PROVIDER" in ""|none|null|auto|local) PROVIDER=local ;; esac
+    echo "   Not working yet. Switching on speech-to-text ($PROVIDER)."
+    "$HERMES" config set stt.enabled true >/dev/null || echo "   could not set stt.enabled (set it to true in ~/.hermes/config.yaml)"
+    if [[ "$PROVIDER" == local ]]; then
+      "$HERMES" config set stt.provider local >/dev/null || true
+      echo "   Installing Local Whisper into Hermes (free, runs on this Mac; the model, about 150 MB, downloads on first use)."
+      "$HERMES" pm install --extra stt-whisper 2>&1 | tail -3 | sed 's/^/   /' || true
+    else
+      echo "   Hermes is set to the $PROVIDER provider: leaving that as it is. Check its key is in ~/.hermes/.env."
+    fi
+    if OUT="$(voice_test)"; then
+      echo "   works now:"; voice_said "$OUT"
+    else
+      echo "   Voice messages will NOT be transcribed yet (everything else still works):"
+      voice_said "$OUT"
+      echo "   When that is fixed: ./setup.sh voice"
+    fi
   fi
 fi
 
