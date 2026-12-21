@@ -1,0 +1,8 @@
+name: tuned-memory
+version: 0.1.0
+description: >
+  Keeps the Teams assistant's chats with other people apart from the owner's private material (a tool-call guard
+  with a sandbox for the terminal, checked every minute), and gives the owner's agents fast recall over their Claude
+  library, skills, notes and chat history.
+author: Tuned Automation
+tags: [security, memory, recall, teams]

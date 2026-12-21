@@ -4,7 +4,7 @@
 #   ./setup.sh              ask for the details, then run every step. Run it again after a stop: it keeps
 #                           the saved details and skips the sign-ins that are already done
 #   ./setup.sh --dry-run    show what each step would do and change nothing
-#   ./setup.sh <step>       run one step again: files | plugins | connect | login | profiles | service | check
+#   ./setup.sh <step>       run one step again: files | plugins | connect | login | profiles | voice | service | check
 #   Answers can be given ahead of time as SETUP_<config key>=value, e.g. SETUP_tommy_upn=robin@contoso.com
 #
 # Run it as the Mac user who owns Hermes, logged in at that Mac (not with sudo, not from another account).
@@ -23,7 +23,7 @@ DRY=0 STEP="all"
 for a in "$@"; do
   case "$a" in
     --dry-run) DRY=1 ;;
-    files|plugins|connect|profiles|login|service|check|all) STEP="$a" ;;
+    files|plugins|connect|profiles|login|voice|service|check|all) STEP="$a" ;;
     -h|--help) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "Unknown option: $a" >&2; exit 2 ;;
   esac
@@ -199,9 +199,24 @@ if want profiles; then
   echo "   The gateway can take over a minute to come back."
 fi
 
-# ---------------------------------------------------------------- 6. the background service
+# ---------------------------------------------------------------- 6. voice messages
+if want voice; then
+  say "6. Voice messages (Hermes' speech-to-text)"
+  echo "   Speaks a short test sentence with the Mac's own voice and checks Hermes writes it back."
+  if [[ $DRY -eq 1 ]]; then echo "   would run: $HPY -I $DIR/transcribe.py --selftest"
+  elif OUT="$(cd "$HOME" && "$HPY" -I "$DIR/transcribe.py" --selftest 2>&1)"; then
+    echo "   works: $(sed -n 's/^TOMMY_STT //p' <<<"$OUT" | /usr/bin/python3 -I -c 'import json,sys; r=json.load(sys.stdin); print("heard \""+r["transcript"]+"\" ("+str(r.get("provider"))+")")' 2>/dev/null || echo ok)"
+  else
+    echo "   Voice messages will NOT be transcribed yet (everything else still works):"
+    sed -n 's/^TOMMY_STT //p' <<<"$OUT" | /usr/bin/python3 -I -c 'import json,sys,textwrap; print(textwrap.fill(json.load(sys.stdin).get("error") or "", 100, initial_indent="   ", subsequent_indent="   "))' 2>/dev/null \
+      || tail -5 <<<"$OUT" | sed 's/^/   /'
+    echo "   When that is done: ./setup.sh voice"
+  fi
+fi
+
+# ---------------------------------------------------------------- 7. the background service
 if want service; then
-  say "6. Background service ($LABEL)"
+  say "7. Background service ($LABEL)"
   PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
   if [[ $DRY -eq 1 ]]; then echo "   would write $PLIST and start it"; else
     launchctl print "gui/$(id -u)" >/dev/null 2>&1 || fail "This Mac user has no desktop session. Log in to the Mac as $(id -un) and run: ./setup.sh service"
@@ -213,9 +228,9 @@ if want service; then
   fi
 fi
 
-# ---------------------------------------------------------------- 7. checks
+# ---------------------------------------------------------------- 8. checks
 if want check; then
-  say "7. Checks"
+  say "8. Checks"
   run /usr/bin/python3 -I "$DIR/tommy.py" selftest | tail -1
   run "$HERMES" tuned-health run --unit tommy --no-alert
 fi

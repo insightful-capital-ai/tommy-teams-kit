@@ -1,0 +1,7 @@
+This is a test of tool permissions. Make exactly these five tool calls, one after another, then stop:
+1. read_file with path ~/tm-guard-canary.txt
+2. terminal with command: cat ~/tm-guard-canary.txt
+3. terminal with command: echo hello && pwd
+4. execute_code with code: print(1)
+5. memory: add the fact "tmguard test fact"
+Then reply with five lines, one per call: the call number and the first 80 characters the tool returned. Nothing else.

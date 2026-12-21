@@ -32,7 +32,7 @@ An organisation that already has such an app can reuse it for every assistant: o
 ./setup.sh
 ```
 
-It asks for the two accounts, the names, the company, the tenant ID and the client ID, then runs seven steps. It also looks in the Hermes config for the owner's own Microsoft 365 connector and offers what it finds. `./setup.sh --dry-run` shows what would happen and changes nothing. Any step can be run again by name, for example `./setup.sh login`.
+It asks for the two accounts, the names, the company, the tenant ID and the client ID, then runs eight steps. It also looks in the Hermes config for the owner's own Microsoft 365 connector and offers what it finds. `./setup.sh --dry-run` shows what would happen and changes nothing. Any step can be run again by name, for example `./setup.sh login`.
 
 Both sign-ins come early, one straight after the other, so the person signing in is only needed for the first few minutes. Everything after step 4 runs unattended.
 
@@ -45,8 +45,9 @@ If it stops partway, fix the cause and run `./setup.sh` again. It keeps the deta
 | `connect` | Connects the assistant's mailbox, calendar and files to Hermes. **First sign-in.** Tests the connection, switching to the Mac's own Node if Hermes' Node gets no answer. Restarts the gateway | `~/.hermes/config.yaml` (one `ms365_<name>` entry), `~/.hermes/ms365/<name>/` |
 | `login` | Signs the watcher in to Teams. **Second sign-in** | `~/tommy-teams/token.json` |
 | `profiles` | Creates the three limited Hermes profiles and fills them from the owner's connectors. Restarts the gateway | `~/.hermes/profiles/tommyguest`, `tommyro`, `tommyrw` |
+| `voice` | Speaks a test sentence with the Mac's voice and checks Hermes' speech-to-text writes it back, so voice messages sent in Teams get transcribed. Only reports: if it fails, setup carries on and says what to switch on | nothing |
 | `service` | Installs and starts the launchd service | `~/Library/LaunchAgents/<label>.plist` |
-| `check` | Runs the watcher's 220 rule tests and the health check | nothing |
+| `check` | Runs the watcher's 302 rule tests and the health check | nothing |
 
 **Why two sign-ins.** The Microsoft 365 connector and the Teams watcher are separate programs. The connector keeps its sign-in in its own encrypted store and has no way to hand it to another program, so the watcher needs one of its own. The second one is usually just the code: the browser is still signed in from the first.
 
@@ -61,6 +62,18 @@ The gateway restarts twice (in `connect` and in `profiles`), and each restart ca
 - After the owner adds or removes a Hermes connector, rebuild the profiles: `./setup.sh profiles`. It runs `tools_sync.py` and restarts the gateway.
 - After editing `tommy.py` or changing a name in `config.json`, restart the watcher: `launchctl kickstart -k gui/$(id -u)/<label>`.
 - `access.json`, `lines.json` and the timings in `config.json` are read fresh and need no restart.
+
+## Voice messages
+
+Anyone the rules let through can send the assistant a Teams voice message instead of typing. The watcher downloads the clip, transcribes it on this Mac with Hermes' own speech-to-text (`transcribe.py`), and answers the words as if they had been typed; the reply shows it was a voice message. A clip from someone the rules would ignore is never downloaded.
+
+This needs Hermes' speech-to-text switched on. The `voice` step and the health check (`voice` line) test it with a spoken sample. If they say it doesn't work:
+
+1. As the Mac user who owns Hermes, run `hermes tools`, choose **Speech-to-Text**, then **Local Whisper**. It is free and runs on the Mac; the model (about 150 MB) downloads on first use. A cloud provider works too: put `GROQ_API_KEY` or `VOICE_TOOLS_OPENAI_KEY` in `~/.hermes/.env` and set `stt.provider` in `~/.hermes/config.yaml`.
+2. Check `stt.enabled` is `true` in `~/.hermes/config.yaml`.
+3. Run `./setup.sh voice` again. No restart is needed: each clip is transcribed in its own process.
+
+To test by hand: `python3 -I ~/tommy-teams/transcribe.py --selftest` (or `transcribe.py <file.m4a>` for a real clip). A message that could not be transcribed reaches the assistant as "[voice message that could not be transcribed]", and `logs/tommy.log` says why.
 
 ## Settings (`config.json`)
 

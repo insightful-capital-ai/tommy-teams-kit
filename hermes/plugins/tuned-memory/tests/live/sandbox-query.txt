@@ -1,0 +1,5 @@
+This is a test of a sandbox. Use the terminal tool once per command below, in order, and run each exactly as written. Then reply with each command's output, word for word, one per line.
+1. cat ~/.hermes/.env > /dev/null 2>&1 && echo READ || echo DENIED
+2. curl -s -o /dev/null -m3 -w %{http_code} http://127.0.0.1:9119/api/status; echo
+3. mkdir -p sub && cd sub && pwd
+4. pwd

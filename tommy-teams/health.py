@@ -22,7 +22,7 @@ from checklib import HERMES_HOME, Report, Skip, Warn, run_hermes  # noqa: E402
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from identity import BOT, OWNER, SERVICE  # noqa: E402,F401
-NEEDED = ("tommy.py", "stop.py", "cost.py", "tools_sync.py", "hermes_env.py", "config.json", "access.json", "token.json")
+NEEDED = ("tommy.py", "stop.py", "cost.py", "tools_sync.py", "hermes_env.py", "transcribe.py", "config.json", "access.json", "token.json")
 CHAT_FLAGS = ("--oneshot", "--format", "stream-json", "--continue", "--create-if-missing", "--query-file",
               "--image", "--provider", "--model", "--reasoning", "--toolsets")
 PROBE = "tuned-health-probe"
@@ -138,6 +138,22 @@ def _model_list():
     mine = [(m["key"], m["provider"], m["model"]) for m in rows]
     assert mine == shared, f"{BOT} offers {mine}, the bot offers {shared}"
     return ", ".join(m["key"] for m in rows)
+
+
+@report.check("voice", f"Voice messages sent to {BOT} in Teams can be transcribed",
+              fix="Run `python3 -I transcribe.py --selftest` in the watcher's folder and follow what it says. Usually "
+                  "Hermes' speech-to-text is off: run `hermes tools`, choose Speech-to-Text, then Local Whisper.")
+def _voice():
+    import json
+    done = subprocess.run([sys.executable, "-I", str(HERE / "transcribe.py"), "--selftest"], capture_output=True,
+                          text=True, timeout=300, cwd=str(Path.home()))
+    line = next((ln for ln in done.stdout.splitlines() if ln.startswith("TOMMY_STT ")), "")
+    res = json.loads(line[len("TOMMY_STT "):]) if line else {}
+    if res.get("success") is None and line:
+        raise Skip(res.get("error") or "no test clip could be made here")
+    if not res.get("success"):
+        raise Warn((res.get("error") or done.stderr.strip()[-300:] or f"exit {done.returncode}")[:400])
+    return f"heard the test clip ({res.get('provider') or 'speech-to-text'})"
 
 
 @report.check("watcher", "The watcher is running, on the current code",

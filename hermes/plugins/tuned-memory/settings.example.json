@@ -1,0 +1,39 @@
+{
+  "_about": "Copy to settings.json beside this file. Every path defaults to the standard layout (Hermes in ~/.hermes, the Teams watcher in its kit folder under the home); set them only for a test profile or a different layout.",
+  "roots": {
+    "home": "~",
+    "hermes": "~/.hermes",
+    "watcher": "",
+    "state": "~/.hermes/tuned-memory",
+    "chats": "~/.hermes/cache/chats",
+    "db": "~/.hermes/state.db",
+    "skills": "~/.hermes/skills"
+  },
+  "_identity": "Names the guard's messages use. Leave blank to take owner_name and bot_name from the watcher's config.json; with neither, the messages say 'the owner', 'the assistant' and 'the admin'.",
+  "identity": {
+    "owner": "",
+    "assistant": "",
+    "admin": "",
+    "assistant_words": []
+  },
+  "_watcher": "Identifiers shared with the Teams watcher. Blank keeps the defaults, which match the kit's watcher: the session-title prefix of its Hermes conversations, and the audience-record field it sets when the owner sent the turn (sender_is_owner).",
+  "watcher": {
+    "session_prefix": "",
+    "sender_field": ""
+  },
+  "guard": {
+    "terminal": "sandbox",
+    "browser": "private_only"
+  },
+  "memory": {
+    "index": "off"
+  },
+  "role": "owner",
+  "delegate": {
+    "external_send": "ask",
+    "company_domains": [
+      "example.com"
+    ]
+  },
+  "_role": "\"owner\" (default) for the owner's own Hermes; \"delegate\" for the watcher's read-only / read-write profiles (outside-send check only); \"agent\" for another of the owner's agents, such as an inbox or marketing agent (recall over that profile's own skills, notes and chats; no loops)"
+}

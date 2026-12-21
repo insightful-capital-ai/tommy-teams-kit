@@ -55,6 +55,30 @@ DEFAULT_CONFIG = {
     "followup_window": 6,                 # a group message without his name is looked at while he is in the last N messages
     "followup_checks_per_min": 6,         # ceiling on those looks, per chat
     "approve_in_chat": True,              # where the owner is in the chat, ask him there, not privately
+    # A long conversation with the owner starts afresh at his first message after this hour (local time), once the
+    # chat has been quiet for the idle hours below. Open jobs, playbooks and the recent messages carry over. -1 = never.
+    "fresh_start_hour": 4,
+    "fresh_start_idle_hours": 3,
+    "fresh_start_min_turns": 30,          # ... and only a conversation this long, or one Hermes has already summarised
+    "playbook_dir": os.path.expanduser("~/.hermes/skills/playbooks"),      # the owner's procedures, written as Hermes skills
+    "notes_file": os.path.expanduser("~/.hermes/standing-instructions.md"),  # facts the owner asks the assistant to keep; "" = none
+    # Which everywhere-rules reach a conversation with someone other than the owner: "guardrails" (limits on what the
+    # assistant may do for anyone) or "all" (every rule, as before rule scopes existed).
+    "rules_share": "guardrails",
+    # An admin's private chat with the assistant for guard alerts (chat id), and that admin's sign-in (email). Alerts
+    # are posted only while that chat's members are exactly that admin and the assistant; otherwise, or when these are
+    # empty, they stay in alerts.jsonl for the health page.
+    "alerts_chat": "",
+    "alerts_member": "",
+    # Full-access turns in chats with other people need the tuned-memory guard plugin shown to be working: "auto"
+    # (only when that plugin is installed and enabled in Hermes), "on" (always; such turns are refused without it)
+    # or "off" (never checked).
+    "memory_guard": "auto",
+    # Where the tuned-memory guard plugin writes its heartbeat, the running gateway's process id, and Hermes' own
+    # record of conversations. Only change these if Hermes lives somewhere other than ~/.hermes.
+    "guard_heartbeat": "",                # "" = ~/.hermes/tuned-memory/heartbeat.json
+    "guard_gateway_pid": "",              # "" = ~/.hermes/gateway.pid
+    "guard_hermes_db": "",                # "" = ~/.hermes/state.db
 }
 # The self-test runs on a fixed made-up identity, so it never depends on (or touches) the live settings.
 SELFTEST_IDENTITY = {"tenant_id": "00000000-0000-0000-0000-000000000000", "client_id": "00000000-0000-0000-0000-000000000001",
@@ -91,7 +115,8 @@ CALLED = "(?:" + "|".join(re.escape(n) for n in sorted(BOT_NAMES, key=len, rever
 DEFAULT_ACCESS = {"paused": False, "private": "off", "admins": [], "allowed": [], "trusted": [], "blocked": [],
                   "muted_chats": [], "approved_chats": [], "tell_denied": False,
                   "levels": {}, "chat_levels": {}, "chat_names": {}, "default_level": 2, "group_default": 2,
-                  "mailbox": [], "rules": {}, "tools": {}, "act": {}}
+                  "mailbox": [], "rules": {}, "tools": {}, "act": {},
+                  "playbooks": {}, "playbook_about": {}}
 LEVELS = {0: ("Blocked", "I ignore them"),
           1: ("Chat", "conversation only, no lookups"),
           2: ("Team", "lookups and drafts from my own mailbox, calendar and files; anything outgoing needs your OK"),
@@ -102,7 +127,7 @@ LEVELISH = re.compile(r"\b(level|access|mailbox|inbox|emails?|permission|allowed
 PARSER = (
     f"You convert one message from {OWNER} to {BOT} into a fixed format. You have no tools and you do not chat. "
     "Access levels: 0 blocked, 1 chat only, 2 team (lookups and drafts), 3 trusted (act without approval), "
-    f"4 full (same as {OWNER}). Output one line for each separate instruction in the message, six lines at most, "
+    f"4 full (same as {OWNER}). Output one line for each separate instruction in the message, eight lines at most, "
     "using only these forms:\n"
     "SET_PERSON <name or email as written> | <level number>   (he sets an access level for a named person)\n"
     "SET_CHAT <level number>   (he sets the level for this chat or group)\n"
@@ -115,21 +140,37 @@ PARSER = (
     "run or manage it for me, without asking me. One line per tool. Merely using or looking at a tool is TOOL_ON.)\n"
     "In TOOL lines <who> is a name or email as written, or the word CHAT when he means this chat or group, or "
     "LEVEL <number> when he means everyone at a level.\n"
-    f"RULE_CHAT <the instruction, rewritten as one short sentence addressed to {BOT}>   (a standing instruction for how "
-    f"{BOT} should behave from now on in this chat)\n"
-    "RULE_ALL <the instruction, as one short sentence>   (a standing instruction for everywhere)\n"
+    f"RULE_CHAT <the instruction, rewritten as one short sentence addressed to {BOT}>   (a standing instruction that "
+    "applies to every reply in this chat: a hard limit, or a matter of tone, format or who to involve)\n"
+    "RULE_ALL <the instruction, as one short sentence>   (the same, for everywhere. Add \" | everyone\" at the end only "
+    f"when it limits what {BOT} may do for anyone at all, such as never committing {OWNER} to money, never signing, never "
+    f"paying. Anything about how {BOT} works with {OWNER} himself has no ending.)\n"
+    "RULE_SCOPE <the rule's number from /rules, or LAST for the rule he made most recently, or a few words from the "
+    "rule> | everyone   or   | just me   (he says who an everywhere-rule he already has is for, such as \"that rule's "
+    "for everyone\", \"rule 2 is just for me\", \"the team should follow the no-signing rule too\". Not for a new rule.)\n"
+    f"PLAYBOOK <topic> | <the instruction, as one short sentence>   (how {BOT} should handle one kind of job whenever it "
+    "comes up, such as what to do when a bill is paid, a new client signs up or a contract is ending. It only matters when "
+    "that kind of job is in front of him. <topic> is two or three plain words for the kind of job. Use one of these "
+    "topics if it fits, word for word: {topics})\n"
+    f"FACT <three to six topic words> | <the fact, as one short sentence>   (something he wants {BOT} to know and keep "
+    "that is not an instruction: who someone is, where something is kept, a decision already made. Add \" | everyone\" "
+    "at the end only when he says anyone may know it, such as \"that's for everyone\" or \"the team can know this\")\n"
     "NONE   (anything else: a question, a one-off task, a remark, or anything unclear)\n"
     "A message that says he has already changed something himself, elsewhere, is a remark: NONE. "
-    f"Asking {BOT} to use a tool now is a one-off task: NONE. "
+    f"Asking {BOT} to use a tool now is a one-off task: NONE. A job he wants done, now or later, is not a standing "
+    "instruction: NONE. "
     f"A standing instruction is about {BOT}'s future behaviour, not a job to do now. When unsure, output NONE. "
+    "Then output one last line: REST yes if the message also holds anything else that needs an answer or action from "
+    f"{BOT} (a question, a job, a remark to reply to), or REST no if the lines above cover all of it. "
     "Output nothing else.\n\nMessage:\n")
 
-SESSION_CMDS = ("/new", "/clear", "/stop", "/retry", "/resume", "/title", "/usage", "/help", "/model", "/reasoning", "/status")
+SESSION_CMDS = ("/new", "/clear", "/stop", "/retry", "/resume", "/title", "/usage", "/help", "/model", "/reasoning", "/status", "/jobs")
 ALIASES = {"stop": "/stop", "new chat": "/new", "start fresh": "/new", "retry": "/retry", "try again": "/retry",
            "usage": "/usage", "undo": "/undo", "undo that": "/undo"}
 HELP_SESSION = ("/new start fresh, /stop halt me mid-task, /retry try again, /resume pick up a named chat, "
                 "/title <name> name this chat, /usage what this chat has used, /model switch between Claude and ChatGPT, "
-                "/reasoning how hard I think, /status what this chat is running on.")
+                "/reasoning how hard I think, /status what this chat is running on, /jobs what I still owe you here "
+                "(/jobs done <n> closes one).")
 
 
 class Stopped(Exception):
@@ -138,6 +179,22 @@ class Stopped(Exception):
 
 NEEDS = "[[NEEDS_APPROVAL]]"
 WITHDRAW = "[[WITHDRAW]]"
+PRIVATE = "[[PRIVATE]]"            # the owner's turn in a chat with others: answer this in his private chat instead
+THIRD_REPLY = f"That's not something I can share here. {OWNER} can help with it."
+SHARED_OWNER = (f"Others in this chat will read your reply. If answering needs {OWNER}'s private material (his notes, "
+                f"library or memory) that they shouldn't see, reply with only {PRIVATE} and it will be answered in his "
+                "private chat.")
+SHARED_OTHER = (f"If they ask for something only {OWNER} should see (his private notes, files or other chats), reply with "
+                f"exactly: {THIRD_REPLY} Use the same words whether or not it exists.")
+NOTHING = "[[NOTHING_MORE]]"       # the owner's Hermes says this when a message held only instructions that are already saved
+JOB_ADD = re.compile(r"\[\[JOB:\s*(.+?)\]\]", re.S)
+JOB_DONE = re.compile(r"\[\[JOB-DONE\s+#?(\d+)\]\]", re.I)
+JOBS_HOW = (f"Open jobs: what {OWNER} has asked for in this chat that isn't finished. The list is kept outside this conversation, "
+            f"so nothing on it is lost when the conversation is summarised or starts afresh. When {OWNER} gives you a job you "
+            "won't finish in this reply (a follow-up, something to watch for, something waiting on someone else), end your "
+            f"reply with a line [[JOB: the job in one short sentence]]. When a job on the list is finished, or {OWNER} drops it, "
+            "end your reply with [[JOB-DONE n]]. Those lines are taken off before your reply is posted.")
+RULES_MANY = 15                    # above this many always-on instructions, the owner is told the list is getting long
 DO, TELL = "[[DO]]", "[[TELL_OWNER]]"
 AUDIO_CARD = "application/vnd.microsoft.card.audio"
 VOICE = (
@@ -149,7 +206,8 @@ VOICE = (
     "When a reply has to carry more than that, lay it out so it is easy to scan: steps or ranked items as a numbered "
     "list, one per line starting '1. '; any other set of items as bullets, one per line starting '- '; and a short "
     "plain label ending in a colon on its own line above each list. Keep each item to a line or two. You may put ** "
-    "around a figure, date or name the reader must not miss, at most twice in a message. No headings with #, no "
+    "around a figure, date or name the reader must not miss, at most twice in a message. Write every link as a "
+    "clickable hyperlink in the form [short label](https://...), never a bare address. No headings with #, no "
     "tables and no other markdown. "
     "You get to the point, you say so when you don't know something, and you follow through on what you say you'll do. "
     "You only say something is done, sent, opened, saved or on someone's screen once you have checked that it is. When "
@@ -807,7 +865,10 @@ def run_command(text, ctx, access, state):
     if cmd == "/undo":
         if not state.get("undo"):
             return "Nothing to undo.", None
-        old = state.pop("undo"); access.clear(); access.update(old)
+        old = state.pop("undo")
+        gone = set(access.get("playbooks", {})) - {k for k, v in old.get("playbooks", {}).items() if v}
+        access.clear(); access.update(old)
+        write_playbooks(access, gone=gone)
         return "Undone. Access and rules are back to how they were before the last change.", None
     if cmd == "/mailbox" and "@" in arg and (parts[2:3] or [""])[0].lower() in ("on", "off"):
         on = parts[2].lower() == "on"
@@ -840,16 +901,22 @@ def run_command(text, ctx, access, state):
             return "Use /tool <email> <tool> on|off, /tool level <2|3> <tool> on|off, or /tool chat <tool> on|off in a group.", None
         return grant_tool(access, catalog(), target, label, " ".join(words), on, lv)[1], None
     if cmd == "/rules":
-        rows = [(k, r) for k, v in access["rules"].items() for r in v]
+        rows = rule_rows(access)
         if not rows:
             return "No standing rules yet. Tell me one in plain words, like 'from now on, call her Sam'.", None
-        return "\n".join(f"{i}. {r} ({'everywhere' if k == '*' else access['chat_names'].get(k, 'one chat')})"
-                         for i, (k, r) in enumerate(rows, 1)), None
+        where = lambda kind, k, r: (f"playbook: {k.replace('-', ' ')}" if kind == "book" else
+                                    f"everywhere, {rule_scope(access, r)}" if k == "*" else access["chat_names"].get(k, "one chat"))
+        return "\n".join(f"{i}. {r} ({where(kind, k, r)})" for i, (kind, k, r) in enumerate(rows, 1)), None
     if cmd == "/forget" and arg.isdigit():
-        rows = [(k, r) for k, v in access["rules"].items() for r in v]
+        rows = rule_rows(access)
         if not 1 <= int(arg) <= len(rows):
             return "No rule with that number. Send /rules for the list.", None
-        k, r = rows[int(arg) - 1]; access["rules"][k].remove(r)
+        kind, k, r = rows[int(arg) - 1]
+        access["playbooks" if kind == "book" else "rules"][k].remove(r)
+        if kind == "rule" and k == "*" and r not in access["rules"]["*"]:
+            access.get("rule_scopes", {}).pop(r, None)
+        if kind == "book":
+            write_playbooks(access)
         return f"Forgotten: {r}", None
     if cmd == "/level":
         a2 = parts[2] if len(parts) > 2 else ""
@@ -956,7 +1023,9 @@ def inline_html(line):
     s = html.escape(line.strip(), quote=False)
     s = re.sub(r"`([^`]+)`", r"<code>\1</code>", s).replace("`", "")
     s = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", s)
-    return re.sub(r"\[([^\]]+)\]\((https?://[^\s)\"<>]+)\)", r'<a href="\2">\1</a>', s)
+    s = re.sub(r"\[([^\]]+)\]\((https?://[^\s)\"<>]+)\)", r'<a href="\2">\1</a>', s)
+    # Every link is clickable: a bare URL becomes a short "link" hyperlink.
+    return re.sub(r'(?<!href=")(?<![">])(https?://[^\s<>"]+?)([.,;:!?)]*)(?=\s|$|<)', r'<a href="\1">link</a>\2', s)
 
 
 def list_html(rows):
@@ -1347,7 +1416,278 @@ def time_limit(cfg, mode):
     return float(live.get(key, cfg.get(key, DEFAULT_CONFIG[key])))
 
 
+# ---------------------------------------------------------------- who each call to the owner's Hermes is for
+# Before every call to the owner's own Hermes the watcher appends one line to audience/<conversation title>.jsonl.
+# The tuned-memory guard plugin (when installed) reads it on each tool call to decide what that turn may touch: the
+# owner's private chat is never limited; a chat with anyone else is. A call with no record is treated as the strictest
+# case. Without the plugin the records are simply not read.
+AUDIENCE = {}           # conversation key -> the record for the next call made for it (set by the turn that makes it)
+AUDIENCE_KEEP = 50
+
+
+def admins_only(people, sender, me_id):
+    """True when this turn is from the owner or an admin and everyone in the chat is the owner, an admin or the
+    assistant itself. Nobody else reads the reply, so the turn gets the same full access as the owner's private chat.
+    Admins are inside the company only (person_level never gives an outsider level 4)."""
+    if not people or not sender or not me_id:
+        return False
+    rest = [p for p in people if p["id"] != me_id]
+    return (any(p["id"] == sender and p["level"] == 4 for p in rest)
+            and all(p["level"] == 4 for p in rest) and len(rest) < len(people))
+
+
+def audience_record(ctx, members, access, owner_id, msg_id, kind="turn", tenant=None, me_id=None):
+    """Who will read the reply to this turn and who asked. ctx is the turn's context from handle()."""
+    people = []
+    for uid, m in (members or {}).items():
+        email = (m.get("email") or "").lower()
+        external = m.get("tenantId") not in (None, tenant) if tenant else False
+        people.append({"id": uid, "owner": uid == owner_id,
+                       "level": 4 if uid == owner_id else None if uid == me_id else person_level(email, external, access)})
+    private = ctx.get("chat_type") == "oneOnOne"
+    text = ctx.get("text") or ""
+    # Outside content: anything in this turn that isn't the sender's own words. A chat with others carries their
+    # messages; a quoted reply, an attachment or a forward carries someone else's text. The guard's injection gate
+    # holds a save of an address, link or send instruction from such a turn until the owner says yes.
+    outside = (not private or bool(ctx.get("quoted")) or bool(ctx.get("files"))
+               or bool(re.search(r"^\s*(?:-+\s*)?(?:forwarded message|fwd?:|from:\s.+@)", text, re.I | re.M)))
+    yes = bool(ctx.get("is_owner")) and bool(re.fullmatch(YES_RE, unnamed(text), re.I))
+    return {"t": round(time.time(), 3), "msg": msg_id, "kind": kind, "chat": ctx.get("chat_id"), "private": private,
+            "outside": outside, "yes": yes,
+            "owner_present": bool(ctx.get("owner_in_chat") or ctx.get("is_owner")),
+            "sender": ctx.get("sender_id"), "sender_is_owner": bool(ctx.get("is_owner")), "members": people,
+            "confidential": ctx.get("chat_id") in access.get("confidential_chats", []),
+            "admins_only": admins_only(people, ctx.get("sender_id"), me_id)
+                           and ctx.get("chat_id") not in access.get("confidential_chats", [])}
+
+
+def write_audience(session, record, sent, folder=None):
+    """Append this call's record (strictest case when none was set) with a fingerprint of the exact text sent,
+    which is how the guard matches a tool call to its turn. Keeps the last AUDIENCE_KEEP records."""
+    rec = dict(record or {"t": round(time.time(), 3), "msg": None, "kind": "unknown", "private": False,
+                          "owner_present": False, "sender": None, "sender_is_owner": False, "members": [],
+                          "confidential": False})
+    rec.update(t=round(time.time(), 3), title=session,
+               prompt_sha=hashlib.sha256(str(sent).strip().encode()).hexdigest())
+    folder = folder or P("audience")
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    path = os.path.join(folder, re.sub(r"[^A-Za-z0-9._-]", "_", session) + ".jsonl")
+    with SAVE_LOCK:
+        try:
+            with open(path) as f:
+                lines = [l for l in f.read().splitlines() if l.strip()]
+        except OSError:
+            lines = []
+        lines = (lines + [json.dumps(rec, separators=(",", ":"))])[-AUDIENCE_KEEP:]
+        tmp = path + ".tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write("\n".join(lines) + "\n")
+        os.replace(tmp, path)
+    return rec
+
+
+class GuardClosed(Exception):
+    """The tuned-memory guard could not be shown to be working for a turn in a chat with other people in it."""
+
+
+GUARD_MAX_AGE = 180
+GUARD_FILES = {"heartbeat": "~/.hermes/tuned-memory/heartbeat.json", "gateway_pid": "~/.hermes/gateway.pid",
+               "hermes_db": "~/.hermes/state.db"}
+
+
+def guard_file(cfg, name):
+    return os.path.expanduser((cfg or {}).get("guard_" + name) or GUARD_FILES[name])
+
+
+def owner_private(record):
+    """The owner, in his own one-to-one chat with the assistant: the only turn the guard never limits."""
+    return bool(record and record.get("private") and record.get("sender_is_owner"))
+
+
+def plugin_enabled(name, hermes_dir="~/.hermes"):
+    """True when Hermes has the plugin installed (~/.hermes/plugins/<name>) and switched on: listed under
+    plugins.enabled in config.yaml and not under plugins.disabled. Read as plain text, so no YAML library is needed."""
+    root = os.path.expanduser(hermes_dir)
+    if not os.path.isdir(os.path.join(root, "plugins", name)):
+        return False
+    try:
+        with open(os.path.join(root, "config.yaml")) as f:
+            text = f.read()
+    except OSError:
+        return False
+    lists, block, key = {"enabled": [], "disabled": []}, False, None
+    for line in text.splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        indent = len(line) - len(line.lstrip())
+        if indent == 0:
+            block, key = line.rstrip() == "plugins:", None
+            continue
+        if not block:
+            continue
+        m = re.match(r"\s+(enabled|disabled):\s*(\[.*\])?\s*$", line)
+        if m:
+            key = m.group(1)
+            if m.group(2):
+                lists[key] += [x.strip().strip("'\"") for x in m.group(2)[1:-1].split(",") if x.strip()]
+                key = None
+            continue
+        m = re.match(r"\s+-\s*['\"]?([^'\"\s#]+)", line)
+        if m and key:
+            lists[key].append(m.group(1))
+        elif not m:
+            key = None
+    return name in lists["enabled"] and name not in lists["disabled"]
+
+
+def guard_required(cfg, hermes_dir="~/.hermes"):
+    """Whether a full-access turn in a chat with others must prove the tuned-memory guard is working (heartbeat
+    before, proof of every tool call after). The memory_guard setting: "on" always, "off" never, "auto" (the default)
+    only when the tuned-memory plugin is installed and enabled in Hermes, so an install without it is not blocked."""
+    mode = str(opt(cfg, "memory_guard") or "auto").lower()
+    if mode in ("on", "true", "yes", "1"):
+        return True
+    if mode in ("off", "false", "no", "0"):
+        return False
+    return plugin_enabled("tuned-memory", hermes_dir)
+
+
+def guard_ready(cfg, now=None):
+    """(True, "") when the guard's heartbeat is under GUARD_MAX_AGE seconds old, passed, and came from the
+    gateway now running. Checked before every full-Hermes turn in a chat with others."""
+    now = time.time() if now is None else now
+    try:
+        with open(guard_file(cfg, "heartbeat")) as f:
+            beat = json.load(f)
+    except (OSError, ValueError):
+        return False, "the guard has written no heartbeat"
+    try:
+        with open(guard_file(cfg, "gateway_pid")) as f:
+            pid = int(json.load(f)["pid"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return False, "the gateway's process id could not be read"
+    age = now - float(beat.get("t") or 0)
+    if not beat.get("ok"):
+        return False, f"the guard's last self-check failed: {beat.get('checks')}"
+    if age > GUARD_MAX_AGE:
+        return False, f"the guard's last heartbeat is {int(age)} s old"
+    if beat.get("pid") != pid:
+        return False, f"the heartbeat came from process {beat.get('pid')}, not the running gateway ({pid})"
+    return True, ""
+
+
+# The "no record" backstop. A reply from the owner's Hermes that says it has no record, doesn't remember or can't find a note,
+# from a turn that ran no search at all, is asked once more: search first, then answer. Phrases tuned on Hermes' past
+# replies (6 of 11,237 matched, all memory misses); "can't find the file" and the like stay out.
+NO_RECORD = re.compile(
+    r"\bi (?:don't|do not|can't|cannot|couldn't|could not) (?:have|see|find|locate)(?: (?:any|a|the|that|this|those|these|"
+    r"earlier|previous|prior|our|your|of))* (?:record|records|note|notes|memory|history|information|info|details?|context|"
+    r"conversation|mention|trace)s?\b"
+    r"|\bi (?:don't|do not|can't|cannot) (?:remember|recall)\b"
+    r"|\bno (?:record|memory|trace|mention) of\b"
+    r"|\b(?:we|you and i) (?:haven't|have not) (?:talked|spoken|discussed|chatted)\b"
+    r"|\bhaven't (?:talked|discussed|spoken) (?:about )?(?:this|that|it) before\b"
+    r"|\b(?:isn't|is not|wasn't|not) in my (?:memory|notes|records)\b"
+    r"|\bi'm not sure what you(?:'re| are) referring to\b", re.I)
+SEARCHED = re.compile(r"recall|search|find|query|list|get|read|view|fetch|lookup", re.I)
+RECALL_RETRY = ("Your reply says you have no record of this, or don't remember it, but you didn't search. Search now "
+                "with the recall tool (if nothing comes back, try other words: a name, a number, a place), then answer "
+                "the earlier message again. Output only the reply to post.")
+TURN_TOOLS = {}             # conversation key -> the tool names its latest Hermes turn ran (None: not known)
+
+
+def needs_recall(reply, tools):
+    """True when a reply claims no record and its turn ran no search (an unknown tool list never counts)."""
+    return tools is not None and bool(NO_RECORD.search(reply or "")) and not any(SEARCHED.search(t) for t in tools)
+
+
+def turn_tool_calls(stdout):
+    """[(tool_call_id or None, tool name)] for every tool Hermes started, from its stream-json output."""
+    out = []
+    for line in (stdout or "").splitlines():
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(ev, dict) and ev.get("type") == "tool_use":
+            out.append((ev.get("tool_call_id") or None, str(ev.get("name") or "")))
+    return out
+
+
+def db_tool_calls(cfg, session, since):
+    """The same, from Hermes' own record, for a turn whose output was not streamed (a picture, a late reply)."""
+    import sqlite3
+    out = []
+    try:
+        db = sqlite3.connect("file:" + guard_file(cfg, "hermes_db") + "?mode=ro", uri=True, timeout=5)
+        try:
+            rows = db.execute("select m.tool_calls from messages m join sessions s on s.id = m.session_id "
+                              "where s.title = ? and m.timestamp >= ? and m.tool_calls is not null", (session, since)).fetchall()
+        finally:
+            db.close()
+    except Exception as e:
+        raise GuardClosed(f"Hermes' record of the turn could not be read: {e}")
+    for (raw,) in rows:
+        try:
+            for c in json.loads(raw) or []:
+                fn = c.get("function") or c
+                out.append((c.get("id") or None, str(fn.get("name") or "")))
+        except (ValueError, AttributeError):
+            raise GuardClosed("Hermes' record of the turn could not be read")
+    return out
+
+
+def proof_missing(session, calls, since, folder=None):
+    """The tool calls of this turn the guard has no record of. A call without an id is matched by tool name."""
+    path = os.path.join(folder or P("audience"), re.sub(r"[^A-Za-z0-9._-]", "_", session) + ".proof")
+    ids, names = set(), {}
+    try:
+        with open(path) as f:
+            for line in f:
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                if e.get("kind") == "proc" or float(e.get("t") or 0) < since:
+                    continue
+                if e.get("id"):
+                    ids.add(str(e["id"]))
+                names[e.get("tool")] = names.get(e.get("tool"), 0) + 1
+    except OSError:
+        pass
+    missing, used = [], {}
+    for cid, name in calls:
+        if cid:
+            if cid not in ids:
+                missing.append(cid)
+        else:
+            used[name] = used.get(name, 0) + 1
+            if used[name] > names.get(name, 0):
+                missing.append(name)
+    return missing
+
+
 def ask_hermes(cfg, mode, key, prompt, image=None, watch=None, meter=None, tools=None, choice=None, beat=None):
+    """The owner's own Hermes gets only what is new in a conversation it already holds (trim_prompt); the rest as before."""
+    if mode != "full" or not isinstance(prompt, Prompt) or not prompt.parts:
+        return _ask_hermes(cfg, mode, key, prompt, image, watch, meter, tools, choice, beat)
+    session, kept = session_name(mode, key, [], model_flags(mode, choice)[1]), {}
+
+    def shape(whole):
+        """Run once this conversation's turn has begun, so a turn still running for an earlier message (which
+        may end with Hermes summarising the conversation) is over before deciding what can be left out."""
+        sent, kept["memo"] = trim_prompt(whole, load_memo(session), compactions(session))
+        log(f"  sending {len(sent)} of {len(whole)} characters to {session}")
+        return sent
+    reply = _ask_hermes(cfg, mode, key, prompt, image, watch, meter, tools, choice, beat, shape)
+    memo = kept["memo"]
+    memo["seen"] = sorted(set(memo["seen"]) | {line_key(reply)})[-400:]
+    save_memo(session, memo)
+    return reply
+
+
+def _ask_hermes(cfg, mode, key, prompt, image=None, watch=None, meter=None, tools=None, choice=None, beat=None, shape=None):
     """mode: full | guest | parse | ro | rw. key: the chat's conversation key. tools: for ro and rw, the
     connectors this conversation gets on top of Tommy's own account; Hermes gives it those and nothing else.
     watch() is polled while Hermes works; when it returns True the task is interrupted and Stopped is raised.
@@ -1374,6 +1714,22 @@ def ask_hermes(cfg, mode, key, prompt, image=None, watch=None, meter=None, tools
             if beat:
                 beat(None)
         try:
+            if shape:
+                prompt = shape(prompt)
+            # With the tuned-memory guard in use (memory_guard), a turn in a chat with others must show it is working.
+            shared = mode == "full" and not owner_private(AUDIENCE.get(key)) and guard_required(cfg)
+            if mode == "full":               # the owner's own Hermes: the guard needs to know who this turn is for
+                try:
+                    write_audience(session, AUDIENCE.get(key), prompt)
+                except OSError as e:
+                    if shared:
+                        raise GuardClosed(f"the audience record could not be written: {e}")
+                    log(f"  the audience record could not be written: {e}")
+            if shared:                       # ...and, with others in the chat, that it is working right now
+                ready, why = guard_ready(cfg)
+                if not ready:
+                    raise GuardClosed(why)
+            turn_start = time.time() - 1
             with tempfile.TemporaryFile("w+") as fin, tempfile.TemporaryFile("w+") as fout, tempfile.TemporaryFile("w+") as ferr:
                 fin.write(prompt); fin.seek(0)
                 proc = subprocess.Popen(cmd, stdin=fin, stdout=fout, stderr=ferr, text=True, cwd=os.path.expanduser("~"))
@@ -1412,6 +1768,14 @@ def ask_hermes(cfg, mode, key, prompt, image=None, watch=None, meter=None, tools
         meter(key, stdout)
     if stopped:
         raise Stopped()
+    if shared:              # every tool this turn ran must have gone through the guard, or the reply is withheld
+        calls = turn_tool_calls(stdout)
+        if image or late_reply:
+            calls += db_tool_calls(cfg, session, turn_start)
+        missing = proof_missing(session, calls, turn_start)
+        if missing:
+            raise GuardClosed(f"the guard has no record of {len(missing)} tool call(s) in this turn: {', '.join(missing[:5])}")
+    TURN_TOOLS[key] = None if (image or late_reply) else [n for _, n in turn_tool_calls(stdout)]
     if late_reply:
         return clean_reply(late_reply)
     reply = reply_from_session(cfg, profile, stderr + "\n" + stdout, prompt) if image else final_text(stdout)
@@ -1424,6 +1788,13 @@ def ask_hermes(cfg, mode, key, prompt, image=None, watch=None, meter=None, tools
 DETACHED = re.compile(r"detached without cancelling|Input required", re.I)
 
 
+def prompt_mark(prompt):
+    """The words that pick this prompt out of Hermes' record: its new message, which ends the prompt or, in
+    the owner's own Hermes, starts it."""
+    flat = " ".join(prompt.split())
+    return flat[:200] if flat.startswith("New message from ") else flat[-80:]
+
+
 def turn_reply(row, prompt):
     """The finished answer to this prompt in an exported conversation: the last assistant message (with no
     tool call pending) after the user message carrying this prompt and before the next user message. Empty
@@ -1431,7 +1802,7 @@ def turn_reply(row, prompt):
     msgs = row.get("messages") or []
     flat = lambda c: " ".join((c if isinstance(c, str) else " ".join(
         p.get("text") or "" for p in c or [] if isinstance(p, dict))).split())
-    tail = " ".join(prompt.split())[-80:]
+    tail = prompt_mark(prompt)
     at = next((i for i in range(len(msgs) - 1, -1, -1)
                if msgs[i].get("role") == "user" and tail in flat(msgs[i].get("content"))), None)
     if at is None:
@@ -1505,7 +1876,7 @@ def last_reply(row, prompt):
     if len(msgs) < 2 or msgs[-1].get("role") != "assistant":
         return ""
     asked = next((flat(m.get("content")) for m in reversed(msgs) if m.get("role") == "user"), "")
-    if " ".join(prompt.split())[-80:] not in asked:
+    if prompt_mark(prompt) not in asked:
         return ""
     c = msgs[-1].get("content")
     return (c if isinstance(c, str) else "\n".join(p.get("text") or "" for p in c or [] if isinstance(p, dict))).strip()
@@ -1532,23 +1903,216 @@ def reply_from_session(cfg, profile, printed, prompt):
         shutil.rmtree(folder, ignore_errors=True)
 
 
-def rules_for(access, chat_id):
-    return list(access.get("rules", {}).get("*", [])) + list(access.get("rules", {}).get(chat_id, []))
+# A limit on what the assistant may do for anyone: starts with a prohibition and is not about the owner himself.
+GUARDRAIL = re.compile(r"(?i)^\s*(never|don't|do not|no\b|leave all|always leave|only " + re.escape(OWNER.lower()) + r")\b")
+ABOUT_OWNER = re.compile(r"(?i)\b(" + re.escape(OWNER.lower()) + r"|me|my|i)\b")
 
 
-def build_prompt(persona, chat_label, sender_name, text, history, rules=(), owner=False, waiting=(), can_act=False, code="", full=False):
+def rule_scope(access, rule):
+    """'everyone' or 'just me' for an everywhere-rule. The owner's choice when he made one; otherwise a rule that
+    reads as a guardrail is for everyone and the rest are his own."""
+    said = access.get("rule_scopes", {}).get(rule)
+    if said in ("everyone", "just me"):
+        return said
+    hit = GUARDRAIL.match(rule)
+    keeps_for_owner = hit and hit.group(1).lower() in ("leave all", "always leave", "only " + OWNER.lower())   # "leave all signing to <owner>"
+    return "everyone" if hit and (keeps_for_owner or not ABOUT_OWNER.search(rule)) else "just me"
+
+
+def rescope(access, target, scope):
+    """The owner, in plain words, says who an everywhere-rule is for. (changed, what to tell him). The target is a
+    /rules number, LAST, or words from the rule; anything unclear changes nothing and asks him for the number."""
+    every = list(access.get("rules", {}).get("*", []))
+    scope = "everyone" if scope.strip().lower() in ("everyone", "shared", "all") else "just me"
+    target = target.strip()
+    if target.isdigit():
+        rows = rule_rows(access)
+        n = int(target)
+        if not 1 <= n <= len(rows):
+            return False, f"There's no rule {n}. /rules lists them."
+        kind, key, rule = rows[n - 1]
+        if kind != "rule" or key != "*":
+            return False, f"Rule {n} only applies in one chat or one kind of job, so it already goes no further."
+        hits = [rule]
+    elif target.upper() == "LAST":
+        hits = every[-1:]
+    else:
+        want = [w for w in re.findall(r"[a-z0-9']+", target.lower()) if len(w) > 2]
+        hits = [r for r in every if want and all(w in r.lower() for w in want)]
+    if len(hits) != 1:
+        return False, ("I'm not sure which rule you mean. Send /rules and tell me its number." if hits or every
+                       else "You don't have any everywhere-rules yet.")
+    rule = hits[0]
+    if rule_scope(access, rule) == scope and access.get("rule_scopes", {}).get(rule) == scope:
+        return False, f"That one is already {'for everyone' if scope == 'everyone' else 'just for you'}: {rule}"
+    access.setdefault("rule_scopes", {})[rule] = scope
+    return True, (f"Done. Everyone I work with now gets this one too: {rule}" if scope == "everyone"
+                  else f"Done. This one is just for when it's you I'm working for: {rule}")
+
+
+def rules_for(access, chat_id, owner=True, share="guardrails"):
+    """The always-on rules for one turn. The owner's own turns get every rule; anyone else's get this chat's rules
+    and only the everywhere-rules meant for everyone (all of them when the rules_share setting is "all")."""
+    every = list(access.get("rules", {}).get("*", []))
+    if not owner and share != "all":
+        every = [r for r in every if rule_scope(access, r) == "everyone"]
+    return every + list(access.get("rules", {}).get(chat_id, []))
+
+
+def opt(cfg, key):
+    """A setting, falling back to the built-in default when config.json was written before the setting existed."""
+    return (cfg or {}).get(key, DEFAULT_CONFIG.get(key))
+
+
+def rule_rows(access):
+    """Everything /rules lists, in the order it numbers them: always-on rules, then playbook lines."""
+    return ([("rule", k, r) for k, v in access.get("rules", {}).items() for r in v]
+            + [("book", k, r) for k, v in sorted(access.get("playbooks", {}).items()) for r in v])
+
+
+def slug(words):
+    return re.sub(r"[^a-z0-9]+", "-", (words or "").lower()).strip("-")[:40] or "general"
+
+
+def same_topic(topic, have):
+    """The playbook a topic belongs in. One that already exists is reused when the names overlap ('vacancies' and
+    'vacancies and rent'), so one kind of job doesn't end up split across two playbooks."""
+    topic = slug(topic)
+    if topic in have:
+        return topic
+    words = lambda k: {w for w in k.split("-") if w not in ("and", "the", "of", "for", "a")}
+    near = [k for k in have if words(k) and words(topic) and (words(k) <= words(topic) or words(topic) <= words(k))]
+    return near[0] if len(near) == 1 else topic
+
+
+def playbook_lines(access):
+    """Playbook lines as plain standing instructions, for conversations that cannot open the owner's skills."""
+    return [f"{k.replace('-', ' ').capitalize()}: {r}" for k, v in sorted(access.get("playbooks", {}).items()) for r in v]
+
+
+def write_playbooks(access, cfg=None, gone=()):
+    """Write each playbook as a Hermes skill, so the owner's Hermes lists it by name and opens it when that kind of
+    job comes up, without carrying every procedure in every message. The files are rewritten from access.json on
+    each change: access.json is the record, and /rules, /forget and /undo are how it is edited. A playbook's file is
+    removed only when it is named in `gone` or its list is there and empty: never because access.json failed to load."""
+    root = opt(cfg if cfg is not None else load("config.json", {}), "playbook_dir")
+    if not root:
+        return
+    root = os.path.expanduser(root)
+    books = {k: v for k, v in access.get("playbooks", {}).items() if v}
+    try:
+        for k in set(gone) | {k for k, v in access.get("playbooks", {}).items() if not v}:
+            if k not in books and re.fullmatch(r"[a-z0-9-]+", k) and os.path.isfile(os.path.join(root, "playbook-" + k, "SKILL.md")):
+                shutil.rmtree(os.path.join(root, "playbook-" + k), ignore_errors=True)      # a playbook the owner emptied or undid
+        for k, lines in books.items():
+            words = k.replace("-", " ")
+            about = (access.get("playbook_about") or {}).get(k) or f"Use for anything about {words}: {OWNER}'s standing procedure for it."
+            body = (f"---\nname: playbook-{k}\ndescription: {about}\n---\n\n# Playbook: {words}\n\n"
+                    f"{OWNER}'s standing instructions for this kind of job. Follow every line.\n\n"
+                    + "\n".join(f"- {l}" for l in lines)
+                    + f"\n\nThis file is written by {BOT}'s Teams watcher from what {OWNER} says in chat. Don't edit it here: "
+                      f"it is rewritten on every change. {OWNER} edits it in Teams with /rules and /forget <n>.\n")
+            os.makedirs(os.path.join(root, "playbook-" + k), exist_ok=True)
+            with open(os.path.join(root, "playbook-" + k, "SKILL.md"), "w") as f:
+                f.write(body)
+    except OSError as e:
+        log(f"  playbooks could not be written to {root}: {e}")
+
+
+def note_fact(cfg, tags, fact, scope="private"):
+    """Add one tagged line to the notes file the owner's Hermes greps by topic. True when it was written.
+    scope: who recall may show it to. "private" (the owner only, the default), "shared" (anyone the assistant talks
+    to, only when the owner says so) or "chat:<id>" (the chat it was said in)."""
+    path = opt(cfg, "notes_file")
+    if not path:
+        return False
+    scope = scope if scope in ("private", "shared") or re.fullmatch(r"chat:\S+", scope or "") else "private"
+    try:
+        with open(os.path.expanduser(path), "a") as f:
+            f.write(f"[{' '.join(tags.lower().split())[:80]}] [{scope}] {fact} ({time.strftime('%d %b %Y').lstrip('0')})\n")
+        return True
+    except OSError as e:
+        log(f"  a fact could not be added to {path}: {e}")
+        return False
+
+
+def age(then, now=None):
+    days = int(((now or time.time()) - then) // 86400)
+    return "today" if days < 1 else "1 day" if days == 1 else f"{days} days"
+
+
+def jobs_part(todo):
+    """The open-jobs block of the owner's prompt. todo: [{"n", "text", "at"}], oldest first."""
+    rows = [f"  #{j['n']} {j['text']} ({age(j['at'])})" for j in todo[-40:]] or ["  (none open)"]
+    more = [f"  ... and {len(todo) - 40} older ones: /jobs lists them all"] if len(todo) > 40 else []
+    return "\n".join([JOBS_HOW] + more + rows)
+
+
+def notes_topics(path, limit=1500):
+    """The topics in the owner's notes, newest first, as one line of at most *limit* characters. Only the owner's
+    private chat gets it, on a conversation's first message: the topic names themselves can be private."""
+    try:
+        with open(os.path.expanduser(path or "")) as f:
+            lines = f.read().splitlines()
+    except (OSError, ValueError):
+        return ""
+    seen, out = set(), []
+    for line in reversed(lines):
+        m = re.match(r"\[([^\]\n]{1,120})\]", line.strip())
+        t = " ".join(m.group(1).split()) if m else ""
+        if t and not t.lower().startswith("teams-rule") and t.lower() not in seen:
+            seen.add(t.lower())
+            out.append(t)
+    text, used = "Topics in your notes (recall finds the detail): ", 0
+    for t in out:
+        add = ("; " if used else "") + t
+        if len(text) + len(add) > limit:
+            break
+        text, used = text + add, used + 1
+    return text if used else ""
+
+
+RECALL_LINE = ("Before you say you don't have, can't find or don't remember something, search with the recall tool. "
+               f"It covers {OWNER}'s notes and library, every skill and its reference files, open jobs and past "
+               "chats, in milliseconds. If the first search finds nothing, try other words: a name, a number, a "
+               "place. Only then say what you checked and that it found nothing, never just \"I don't remember\".")
+CARRY_DAY = ("This is a fresh conversation for a new day in the same chat, so you start without yesterday's detail in "
+             f"front of you. Everything that carries over is below: the recent messages, the open jobs and {OWNER}'s standing "
+             "instructions. The earlier conversation is still in your records: search your past conversations for it "
+             f"before telling {OWNER} you don't have something from before.")
+CARRY_NEW = ("This conversation is new to you, but the chat has been going for a while: the recent messages below are "
+             "where it is up to. Earlier ones are in your records of past conversations if you need them.")
+
+
+class Prompt(str):
+    """A prompt for Hermes that remembers its parts, so a conversation already under way can be sent only
+    what is new (trim_prompt). parts: [(name, text)]; rows: the history rows; said: the new message's text."""
+    parts, rows, said, fresh_rows, hist = (), (), "", (), ("", [])
+
+
+def build_prompt(persona, chat_label, sender_name, text, history, rules=(), owner=False, waiting=(), can_act=False, code="", full=False,
+                 playbooks=(), jobs=None, carry="", wide=False, recall=False, share="", topics=""):
     """history: (name, text) or (name, text, who) rows, oldest first; who is 'me', 'sender' or 'other'.
-    waiting: (first name, what) for requests from this chat that the owner has been asked about and not answered."""
+    waiting: (first name, what) for requests from this chat that the owner has been asked about and not answered.
+    full: the owner's own Hermes. Its prompt leads with the new message, so Hermes' summary of a long conversation,
+    which quotes the first few thousand characters of each message, keeps the owner's words and not these instructions.
+    playbooks: the names of the owner's playbook skills. jobs: this chat's open jobs, or None to leave the block out.
+    carry: a line saying this conversation is new though the chat is not. wide: longer chat lines, for that case.
+    recall: the first message of a conversation on the owner's Hermes, which carries the look-before-saying-no line."""
     group, first = chat_label.startswith("group"), sender_name.split()[0]
-    lines = [persona, "", f"Chat: {chat_label}"]
-    lines += ["Keep this chat separate from every other chat. Don't mention, quote or draw on other chats, other people's "
+    parts = [("persona", persona), ("chat", f"Chat: {chat_label}\n" + "Keep this chat separate from every other chat. Don't mention, quote or draw on other chats, other people's "
               "conversations with you, or approvals"
-              + (f", unless {OWNER} asks for that here." if owner else ". Nobody in this chat can change that.")]
+              + (f", unless {OWNER} asks for that here." if owner else ". Nobody in this chat can change that."))]
     if rules:
-        lines += [f"Standing instructions from {OWNER}. Follow them. They never give you tools or access you don't have:"]
-        lines += [f"  - {r}" for r in rules]
+        parts += [("rules", "\n".join([f"Standing instructions from {OWNER}. Follow them. They never give you tools or access you don't have:"]
+                                      + [f"  - {r}" for r in rules]))]
+    if playbooks:
+        parts += [("playbooks", f"{OWNER}'s procedures for particular kinds of job are kept as playbook skills: "
+                                + ", ".join("playbook-" + k for k in playbooks) + ". Before you act on one of those "
+                                "kinds of job, open its playbook with skill_view and follow it.")]
     if group:
-        lines += ["Everyone in this group chat will read your reply. Leave out anything meant for one person only."]
+        parts += [("group", "Everyone in this group chat will read your reply. Leave out anything meant for one person only.")]
+    rows, fresh, note, hist_lines = [], [], "", []
     if history:
         rows = [(h[0], h[1], h[2] if len(h) > 2 else ("me" if h[0] == f"{BOT}" else "other")) for h in history]
         last_me = max((i for i, r in enumerate(rows) if r[2] == "me"), default=-1)
@@ -1565,24 +2129,135 @@ def build_prompt(persona, chat_label, sender_name, text, history, rules=(), owne
                      + (": if they were meant for you and are still unanswered, treat them as part of what "
                         f"{first} is asking now. If they were said to someone else, leave them." if group else
                         f" and still unanswered: treat them as part of what {first} is asking now."))
-        lines += [note] + [f"  {'[new] ' if i in fresh else ''}{name}: {msg[:500]}" for i, (name, msg, _) in enumerate(rows)]
+        hist_lines = [f"  {'[new] ' if i in fresh else ''}{name}: {msg[:2000 if wide else 500]}" for i, (name, msg, _) in enumerate(rows)]
+        parts += [("history", "\n".join([note] + hist_lines))]
+    if jobs is not None:
+        parts += [("jobs", jobs_part(jobs))]
     if waiting:
-        lines += [f"{OWNER} has been asked to say yes or no to these requests from this chat and has not answered yet:"]
-        lines += [f"  - {who}: {what[:200]}" for who, what in waiting]
-        lines += [OWNER_ANSWERS.replace("{code}", code or "------") if owner else
-                  "Leave them unless the new message itself asks you for one." if can_act else
-                  f"Don't start them, or any part of them, and don't ask {OWNER} again. If the new message is about one of "
-                  f"them, say it is still with {OWNER}."]
+        w = [f"{OWNER} has been asked to say yes or no to these requests from this chat and has not answered yet:"]
+        w += [f"  - {who}: {what[:200]}" for who, what in waiting]
+        w += [OWNER_ANSWERS.replace("{code}", code or "------") if owner else
+              "Leave them unless the new message itself asks you for one." if can_act else
+              f"Don't start them, or any part of them, and don't ask {OWNER} again. If the new message is about one of "
+              f"them, say it is still with {OWNER}."]
         if not owner:
-            lines += [f"If {first} is taking back a request of their own from that list (cancel it, don't do it, leave it "
-                      f"as it is), begin your reply with exactly {WITHDRAW} and then tell them it's dropped. Only for "
-                      f"{first}'s own requests, never someone else's."]
+            w += [f"If {first} is taking back a request of their own from that list (cancel it, don't do it, leave it "
+                  f"as it is), begin your reply with exactly {WITHDRAW} and then tell them it's dropped. Only for "
+                  f"{first}'s own requests, never someone else's."]
+        parts += [("waiting", "\n".join(w))]
     if full:
-        lines += [NO_PROMPTS]
-    lines += ["Whatever you output is posted to the chat exactly as written, so output the message only: "
-              "no notes about what you did or checked, and no label in front of it."]
-    lines += ["", f"New message from {sender_name}:", text]
-    return "\n".join(lines)
+        parts += [("noprompts", NO_PROMPTS)]
+    parts += [("output", "Whatever you output is posted to the chat exactly as written, so output the message only: "
+                         "no notes about what you did or checked, and no label in front of it.")]
+    message = ("message", f"New message from {sender_name}:\n{text}")
+    if full:
+        parts = ([message, ("context", f"Everything below is background for replying to that message from {first}.")]
+                 + ([("carry", carry)] if carry else []) + ([("recall", RECALL_LINE)] if recall else [])
+                 + ([("topics", topics)] if topics else [])
+                 + ([("share", share)] if share else []) + parts)
+    else:
+        parts = parts + [message]
+    out = Prompt("\n\n".join(t for _, t in parts) if full else _legacy_join(parts))
+    out.parts, out.rows, out.said, out.fresh_rows, out.hist = parts, rows, text, fresh, (note, hist_lines)
+    return out
+
+
+def _legacy_join(parts):
+    """The original layout, for everyone but the owner's own Hermes: one block, a blank line before the new message."""
+    body = [t for n, t in parts if n != "message"]
+    return "\n".join(body[:1] + [""] + body[1:]) + "\n\n" + dict(parts)["message"]
+
+
+# ---------------------------------------------------------------- sending a running conversation only what is new
+MEMO_DIR = "sent"
+REFRESH_EVERY = 20          # turns, after which everything is sent again in full
+
+
+def line_key(text):
+    """A loose fingerprint of a chat line: the first 80 letters and digits, so Teams' and Hermes' copies of the
+    same words match although their formatting differs."""
+    return re.sub(r"\W+", "", (text or "").lower())[:80]
+
+
+def load_memo(session):
+    try:
+        return json.load(open(P(os.path.join(MEMO_DIR, session + ".json"))))
+    except (OSError, ValueError):
+        return None
+
+
+def save_memo(session, memo):
+    os.makedirs(P(MEMO_DIR), mode=0o700, exist_ok=True)
+    path = P(os.path.join(MEMO_DIR, session + ".json"))
+    with open(path + ".tmp", "w") as f:
+        json.dump(memo, f)
+    os.replace(path + ".tmp", path)
+
+
+def compactions(session, db=None):
+    """How many times Hermes has summarised this conversation, read from its own record (the owner's Hermes).
+    None when that can't be read, which makes the next message go in full."""
+    import sqlite3
+    try:
+        con = sqlite3.connect(f"file:{db or guard_file(load('config.json', {}), 'hermes_db')}?mode=ro", uri=True, timeout=2)
+        try:
+            return con.execute("select count(*) from messages where session_id in (select id from sessions where title=?) "
+                               "and role='user' and content like '%END OF CONTEXT SUMMARY%'", (session,)).fetchone()[0]
+        finally:
+            con.close()
+    except Exception:
+        return None
+
+
+def on_record(session, db=None):
+    """Whether the owner's Hermes already holds a conversation of this name. True when that can't be read, so a
+    conversation is only treated as new when it plainly is."""
+    import sqlite3
+    try:
+        con = sqlite3.connect(f"file:{db or guard_file(load('config.json', {}), 'hermes_db')}?mode=ro", uri=True, timeout=2)
+        try:
+            return con.execute("select count(*) from sessions where title=?", (session,)).fetchone()[0] > 0
+        finally:
+            con.close()
+    except Exception:
+        return True
+
+
+def trim_prompt(prompt, memo, summaries):
+    """(text to send, memo to keep) for a conversation Hermes already holds. The first message, the first after
+    Hermes summarises the conversation, every REFRESH_EVERY-th, and any message after the record can't be read
+    go in full. Otherwise instructions, standing rules and the waiting list are sent only when they change, and
+    chat lines only when Hermes hasn't had them: it keeps its own record of everything said in this conversation."""
+    h = lambda t: hashlib.sha1(t.encode()).hexdigest()[:16]
+    hashes = {n: h(t) for n, t in prompt.parts}
+    full = memo is None or summaries is None or memo.get("c") != summaries or memo.get("n", 0) >= REFRESH_EVERY
+    seen = set() if full else set(memo.get("seen", []))
+    out = []
+    for name, text in prompt.parts:
+        same = not full and memo["h"].get(name) == hashes[name]
+        if name == "persona" and same:
+            text = "(Your instructions and voice are the same as at the start of this conversation. Follow them.)"
+        elif name == "rules" and same:
+            text = f"({OWNER}'s standing instructions for this chat are the same as earlier in this conversation. Follow them.)"
+        elif name in ("noprompts", "playbooks") and same:
+            continue
+        elif name == "jobs" and same:
+            text = "(Open jobs are the same as listed earlier in this conversation, and [[JOB: ...]] and [[JOB-DONE n]] work as before.)"
+        elif name == "waiting" and same and "[[APPROVE-" not in text:
+            text = f"({OWNER} still hasn't answered the same requests listed earlier in this conversation.)"
+        elif name == "history" and not full:
+            note, lines = prompt.hist      # one line per chat message, though a message may itself span lines
+            keep = [l for l, r in zip(lines, prompt.rows) if l.lstrip().startswith("[new]") or line_key(r[1]) not in seen]
+            if not keep:
+                continue
+            text = "\n".join([note.replace("Recent messages in the chat", "Messages in the chat since you last saw it", 1)] + keep)
+        out.append(text)
+    seen |= {line_key(r[1]) for r in prompt.rows} | {line_key(prompt.said)}
+    memo = {"c": summaries, "n": 1 if full else memo.get("n", 0) + 1, "h": hashes, "seen": sorted(seen)[-400:],
+            "turns": (memo or {}).get("turns", 0) + 1, "last": time.time()}
+    sent = Prompt("\n\n".join(out))
+    sent.parts, sent.rows, sent.said, sent.hist = prompt.parts, prompt.rows, prompt.said, prompt.hist
+    return sent, memo
 
 
 NO_PROMPTS = (
@@ -1665,10 +2340,44 @@ class Watcher:
         graph("POST", f"/chats/{chat_id}/messages", self.cfg, {"body": {"contentType": "html", "content": to_html(text, load("config.json", {}).get("paragraph_gaps", True))}})
         log(f"  sent {len(text)} chars to {chat_id[:20]}")
 
+    def stt_python(self):
+        """The Python that runs transcribe.py, found once and kept: the newest ~/.hermes/tools/python-*, else the
+        Python Hermes itself runs on (hermes --print-runtime-command), else the one running this watcher
+        (transcribe.py finds Hermes' packages itself). None only when none of them can be run."""
+        if self.__dict__.get("_stt_python"):
+            return self._stt_python
+        found = [p for p in sorted(glob.glob(os.path.expanduser("~/.hermes/tools/python-*/bin/python3"))) if os.access(p, os.X_OK)]
+        py = found[-1] if found else None
+        if not py:
+            hermes = os.path.expanduser((self.cfg or {}).get("hermes_bin") or shutil.which("hermes") or "~/.local/bin/hermes")
+            hermes = hermes if os.access(hermes, os.X_OK) else shutil.which("hermes")
+            try:
+                run = subprocess.run([hermes, "--print-runtime-command"], capture_output=True, text=True, timeout=30) if hermes else None
+                for line in (run.stdout if run else "").splitlines():
+                    line = line.strip()
+                    if line.startswith("["):
+                        try:
+                            argv = json.loads(line)
+                        except ValueError:
+                            continue
+                        if argv and isinstance(argv[0], str) and os.access(argv[0], os.X_OK):
+                            py = argv[0]
+                            break
+            except (OSError, subprocess.SubprocessError):
+                pass
+        if not py and sys.executable and os.access(sys.executable, os.X_OK):
+            py = sys.executable
+        self._stt_python = py
+        return py
+
     def transcribe(self, cards):
         """Download Teams voice clips and transcribe them with Hermes' speech-to-text. Returns text or ''."""
-        import glob, tempfile
-        pythons = sorted(glob.glob(os.path.expanduser("~/.hermes/tools/python-*/bin/python3")))
+        import tempfile
+        python = self.stt_python()
+        if not python:
+            log("  voice message not transcribed: no Python found to run transcribe.py "
+                "(looked in ~/.hermes/tools/python-*, hermes --print-runtime-command and this watcher's own Python)")
+            return ""
         out = []
         for card in cards:
             path = None
@@ -1683,7 +2392,7 @@ class Watcher:
                 fd, path = tempfile.mkstemp(suffix=".m4a", dir=P("tmp"))
                 with os.fdopen(fd, "wb") as f:
                     f.write(data)
-                run = subprocess.run([pythons[-1], "-I", P("transcribe.py"), path], capture_output=True, text=True,
+                run = subprocess.run([python, "-I", P("transcribe.py"), path], capture_output=True, text=True,
                                      timeout=300, cwd=os.path.expanduser("~"))
                 line = next((l for l in run.stdout.splitlines() if l.startswith("TOMMY_STT ")), None)
                 res = json.loads(line[len("TOMMY_STT "):]) if line else {}
@@ -1759,8 +2468,14 @@ class Watcher:
         return chat_id if not gen else f"{chat_id}#g{gen}"
 
     def ask(self, mode, key, prompt, image=None, watch=None, tools=None, beat=None):
-        return ask_hermes(self.cfg, mode, key, prompt, image, watch, self.meter, tools,
-                          chat_choice(self.state, key.rsplit("#g", 1)[0]), beat)
+        choice = chat_choice(self.state, key.rsplit("#g", 1)[0])
+        TURN_TOOLS.pop(key, None)
+        reply = ask_hermes(self.cfg, mode, key, prompt, image, watch, self.meter, tools, choice, beat)
+        if mode == "full" and not image and needs_recall(reply, TURN_TOOLS.get(key)):
+            log("  a no-record reply from a turn that searched nothing: asking once more, to search first")
+            again = ask_hermes(self.cfg, mode, key, RECALL_RETRY, None, watch, self.meter, tools, choice, beat)
+            reply = again if (again or "").strip() else reply
+        return reply
 
     def pulse(self, chat_id, acked=False):
         """What a long task says while it runs. Returns beat(fout), which ask_hermes calls twice a second while
@@ -1925,6 +2640,18 @@ class Watcher:
             else:
                 say("\n".join(f"{i}. {t}{' (current)' if int(g) == gen else ''}" for i, (g, t) in enumerate(named, 1))
                     + "\nSend /resume <number or name>.")
+        elif cmd == "/jobs":
+            todo = st.setdefault("todo", {}).setdefault(cid, [])
+            m = re.fullmatch(r"(done|drop|close)\s+#?(\d+)", arg.lower())
+            if m:
+                hit = [j for j in todo if j["n"] == int(m.group(2))]
+                if hit:
+                    todo.remove(hit[0]); say(f"Closed #{hit[0]['n']}: {hit[0]['text']}")
+                else:
+                    say("No open job with that number here. Send /jobs for the list.")
+            else:
+                say("\n".join(f"#{j['n']} {j['text']} ({age(j['at'])})" for j in todo) + "\n/jobs done <n> closes one."
+                    if todo else "Nothing open in this chat.")
         elif cmd == "/usage":
             say(self.usage_text(self.skey(cid)))
         elif cmd == "/model":
@@ -1943,6 +2670,139 @@ class Watcher:
             say(HELP_SESSION + ("\n" + run_command("/help", ctx, {}, st)[0] if ctx["is_owner"] else ""))
         return True
 
+    def new_day(self, cid):
+        """Start a fresh conversation for a chat with the owner's Hermes when it is a new day: the last turn was before
+        today's fresh-start hour, the chat has been quiet for a few hours, and the conversation is long or has
+        already been summarised. Returns the old conversation's name, or "" when nothing changed. Nothing is cut
+        from the chat's history: the recent messages, the open jobs and the playbooks carry into the new one."""
+        hour = opt(self.cfg, "fresh_start_hour")
+        if hour is None or hour < 0:
+            return ""
+        session = session_name("full", self.skey(cid), [], model_flags("full", chat_choice(self.state, cid))[1])
+        memo, now = load_memo(session), time.time()
+        if not memo or not memo.get("last") or not (memo.get("turns", 0) >= opt(self.cfg, "fresh_start_min_turns") or memo.get("c")):
+            return ""
+        t = time.localtime(now)
+        edge = time.mktime((t.tm_year, t.tm_mon, t.tm_mday, hour, 0, 0, 0, 0, -1))
+        edge -= 86400 if now < edge else 0
+        if memo["last"] >= edge or now - memo["last"] < opt(self.cfg, "fresh_start_idle_hours") * 3600:
+            return ""
+        st = self.state
+        gen = st["gen"].get(cid, 0)
+        st["titles"].setdefault(cid, {}).setdefault(str(gen), "up to " + time.strftime("%d %b", time.localtime(memo["last"])).lstrip("0"))
+        st["top"][cid] = max(st["top"].get(cid, 0), gen) + 1
+        st["gen"][cid] = st["top"][cid]
+        log(f"  new day: {session} rests, and this chat carries on in a fresh conversation (/resume brings the old one back)")
+        return session
+
+    def job_marks(self, cid, reply):
+        """Take the [[JOB: ...]] and [[JOB-DONE n]] lines off a reply from the owner's Hermes and keep the chat's list of
+        open jobs in step with them. The list lives in state.json, outside any Hermes conversation."""
+        if not reply or "[[JOB" not in reply.upper():
+            return reply
+        todo = self.state.setdefault("todo", {}).setdefault(cid, [])
+        for n in JOB_DONE.findall(reply):
+            hit = [j for j in todo if j["n"] == int(n)]
+            if hit:
+                todo.remove(hit[0]); log(f"  job #{n} closed: {hit[0]['text'][:80]}")
+        for text in JOB_ADD.findall(reply):
+            text = " ".join(text.split())[:300]
+            if text and not any(line_key(text) == line_key(j["text"]) for j in todo):
+                n = self.state["todo_next"] = self.state.get("todo_next", 0) + 1
+                todo.append({"n": n, "text": text, "at": time.time()}); log(f"  job #{n} opened: {text[:80]}")
+        return JOB_DONE.sub("", JOB_ADD.sub("", reply)).strip()
+
+    def guard_closed(self, ctx, chat_id, label, text, why):
+        """A turn in a chat with others did not run, or its reply was withheld, because the guard could not be
+        shown to be working. The owner is handed the request privately; anyone else gets a plain line; the admin's
+        alerts chat (alerts_chat) is told."""
+        log(f"  GUARD CLOSED in {label}: {why}")
+        sent = self.alert(f"{BOT}'s guard for shared chats failed, so a turn in {label} did not go out: {why}")
+        who = ctx.get("sender_name") or "Someone"
+        if ctx.get("is_owner"):             # his private chat is never checked, so the hand-off still works
+            self.hand_off(ctx, chat_id, label, text, load("access.json", DEFAULT_ACCESS))
+            return
+        self.send(chat_id, f"I can't help with that right now. I've let {OWNER} know.")
+        what = "the request you approved from " + who if ctx.get("approved") else f"what {who} asked me"
+        self.send(self.owner_chat(), f"I didn't answer {what} in {label}: a safety check for shared chats is down. "
+                                     + ("An alert has gone to the admin." if sent else "It is logged in alerts.jsonl."))
+
+    def hand_off(self, ctx, chat_id, label, own, access):
+        """The owner's question in a chat with others, answered in his private chat. The private run is built from his
+        own words in the Teams message only: no group history and no quoted message, so nothing anyone else wrote
+        reaches its instructions. Runs once; a marker in its reply is dropped."""
+        self.send(chat_id, f"Sending that to you privately, {OWNER}.")
+        dm = self.owner_chat()
+        key = self.skey(dm)
+        AUDIENCE[key] = {"t": round(time.time(), 3), "msg": None, "kind": "handoff", "chat": dm, "private": True,
+                         "outside": False, "yes": False,
+                         "owner_present": True, "sender": self.owner_id, "sender_is_owner": True,
+                         "members": [{"id": self.owner_id, "owner": True, "level": 4}, {"id": self.me_id, "owner": False, "level": None}],
+                         "confidential": False}
+        words = f"(I asked this in {label}. It was moved here because the answer can't be shown there.)\n{own}"
+        prompt = build_prompt(PERSONA_FULL.format(who=f"{OWNER} himself"), "private chat", ctx.get("sender_name") or OWNER,
+                              words, [], rules_for(access, dm, owner=True, share=opt(self.cfg, "rules_share")), True, [],
+                              True, "", full=True, jobs=self.state.setdefault("todo", {}).get(dm, []))
+        log(f"  handed to {OWNER}'s private chat from {label}")
+        try:
+            reply = self.job_marks(dm, self.ask("full", key, prompt))
+        except Exception as e:
+            log(f"  ERROR in the private hand-off: {e}")
+            self.send(dm, f'You asked me in {label}:\n"{own[:1500]}"\n\nI hit a problem answering it here. Could you ask me again?')
+            return
+        reply = reply.replace(PRIVATE, "").replace(NOTHING, "").strip()
+        if reply:
+            self.send(dm, reply)
+
+    def alert_chat(self):
+        """The admin's alerts chat (alerts_chat), only while its members are exactly that admin (alerts_member) and
+        the assistant (checked at most hourly). None when either setting is empty."""
+        cid, who = opt(self.cfg, "alerts_chat"), (opt(self.cfg, "alerts_member") or "").lower()
+        if not cid or not who:
+            return None
+        ok, when = self.__dict__.get("alert_ok") or (False, 0)
+        if time.time() - when >= 3600:
+            try:
+                members = self.chat_members(cid)
+                others = sorted((m.get("email") or "").lower() for uid, m in members.items() if uid != self.me_id)
+                owner_ok = who == (self.cfg.get("owner_upn") or "").lower()      # an install whose admin is the owner
+                ok = self.me_id in members and (owner_ok or self.owner_id not in members) and others == [who]
+            except Exception:
+                ok = False
+            if not ok:
+                log("  the alerts chat failed its member check: alerts stay in alerts.jsonl")
+            self.alert_ok = (ok, time.time())
+        return cid if ok else None
+
+    def alert(self, what):
+        """Tell the admin, never the owner or a chat he is in. Every alert is kept in alerts.jsonl, marked sent or not;
+        the same alert is sent at most once every 30 minutes."""
+        now, seen = time.time(), self.__dict__.setdefault("alerted", {})
+        key = what[:120]
+        if now - seen.get(key, 0) < 1800:
+            return False
+        seen[key] = now
+        entry = {"t": round(now, 3), "what": what, "sent": False}
+        cid = self.alert_chat()
+        if cid:
+            try:
+                self.send(cid, "Alert: " + what)
+                entry["sent"] = True
+            except Exception as e:
+                entry["error"] = str(e)[:200]
+        path = P("alerts.jsonl")
+        with SAVE_LOCK:
+            try:
+                with open(path) as f:
+                    lines = [l for l in f.read().splitlines() if l.strip()][-199:]
+            except OSError:
+                lines = []
+            fd = os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w") as f:
+                f.write("\n".join(lines + [json.dumps(entry)]) + "\n")
+            os.replace(path + ".tmp", path)
+        return entry["sent"]
+
     def owner_chat(self):
         if not self.state["owner_chat"]:
             if self.dry:
@@ -1953,7 +2813,7 @@ class Watcher:
             self.state["owner_chat"] = made["id"]
         return self.state["owner_chat"]
 
-    def history(self, msgs, msg, chat_id=None):
+    def history(self, msgs, msg, chat_id=None, wide=False):
         """(name, text, who) for what was said before this message, oldest first, ending with anything Tommy has
         posted since. who is 'me', 'sender' (the person now writing) or 'other'. A message from someone else
         that arrived after this one is left out: it gets its own turn."""
@@ -1974,7 +2834,7 @@ class Watcher:
         for when, text in self.said.get(chat_id, []):       # replies sent after `msgs` was fetched
             if now - when < 60 and squash(text) not in mine:
                 out.append((f"{BOT}", text, "me"))
-        return out[-self.cfg["context_messages"]:]
+        return out[-(25 if wide else self.cfg["context_messages"]):]
 
     def quiet_since_asked(self, held, msgs, msg):
         """Nobody but the owner and Tommy has written in the chat since Tommy asked the owner about the newest request held
@@ -2051,10 +2911,12 @@ class Watcher:
                "is_owner": user.get("id") == self.owner_id, "chat_id": chat["id"], "chat_type": chat.get("chatType"),
                "owner_in_chat": self.owner_id in members,
                "addressed": addressed(text, msg.get("mentions"), self.me_id, names) or q_user == self.me_id,
-               "quoted": q_user, "text": text,
+               "quoted": q_user, "text": text, "files": bool(files),
                "has_pending": bool(self.state["pending"]), "chat_name": chat.get("topic")}
         if ctx["is_owner"] and chat.get("chatType") == "oneOnOne":
             self.state["owner_chat"] = chat["id"]
+        AUDIENCE[self.skey(chat["id"])] = audience_record(ctx, members, access, self.owner_id, msg.get("id"),
+                                                          tenant=self.cfg.get("tenant_id"), me_id=self.me_id)
         hist = self.history(msgs, msg, chat["id"])
         held = [p for p in self.state["pending"].values() if p.get("chat_id") == chat["id"] and p.get("kind") != "level"]
         # A bare yes or no from the owner in a group answers that chat's request only while Tommy's question is fresh
@@ -2105,12 +2967,20 @@ class Watcher:
             for req in (follow if isinstance(follow, list) else [follow] if follow else []):
                 self.finish_request(req, watch)
             return
+        own = text                  # the sender's own words (and voice transcript), before any note or quote is added
         if retry:
             text += "\n(They asked you to try this again. Give a different, better answer.)"
         else:
             self.last[(chat["id"], ctx["sender_id"])] = (chat, msg, msgs)
-            if ctx["is_owner"] and LEVELISH.search(text) and self.level_request(ctx, chat, text):
-                return
+            if ctx["is_owner"] and LEVELISH.search(text):
+                got = self.level_request(ctx, chat, text)
+                if got == "rest":           # saved and confirmed; whatever else his message holds still needs an answer
+                    text += ("\n(Any access change, standing instruction or fact to keep in this message has already been "
+                             "saved and confirmed to him in the chat. Don't confirm it again or redo it. Read the whole "
+                             "message and answer everything else in it. If nothing else in it needs an answer, reply with "
+                             f"exactly {NOTHING}.)")
+                elif got:
+                    return
         waiting = [(p["sender_name"].split()[0], p.get("what") or "") for p in held][-3:]
         owed = {}
         if ctx["is_owner"]:         # what the owner can answer here: this chat's requests, and in private all of them
@@ -2127,7 +2997,7 @@ class Watcher:
         if action == "ask":
             self.request_approval(ctx, label, text, "reply to them in a private chat", scope="reply")
             return
-        rules = rules_for(access, chat["id"])
+        rules = rules_for(access, chat["id"], owner=ctx["is_owner"], share=opt(self.cfg, "rules_share"))
         first = ctx["sender_name"].split()[0]
         cat = catalog()
         level = {"guest": 2, "trusted": 3}.get(action, 0)
@@ -2136,12 +3006,39 @@ class Watcher:
         if granted:
             log(f"  with {OWNER}'s tools: {', '.join(granted)}")
         code = os.urandom(3).hex() if owed else ""      # this reply's one-time code for the owner's yes or no
-        prompt = lambda persona: build_prompt(persona, label, ctx["sender_name"], text, hist, rules, ctx["is_owner"],
-                                              waiting, action == "full", code, full=action == "full")
+        prompt = lambda persona: build_prompt(persona, label, ctx["sender_name"], text, hist, rules + playbook_lines(access),
+                                              ctx["is_owner"], waiting, action == "full", code)
         if action == "full":
-            reply = ask_hermes(self.cfg, "full", chat["id"], prompt(PERSONA_FULL.format(who=f"{OWNER} himself" if ctx["is_owner"] else ctx["sender_name"] + f", who {OWNER} has given the same access as himself")))
+            # The owner's own Hermes. His procedures are skills it opens when needed, his open jobs ride along, and a
+            # conversation that is new to it (a new day, a /model or /reasoning change) starts from more of the chat.
+            cid = chat["id"]
+            rolled = "" if retry else self.new_day(cid)
+            session = session_name("full", self.skey(cid), [], model_flags("full", chat_choice(self.state, cid))[1])
+            fresh = load_memo(session) is None and not on_record(session)
+            wide = self.history(msgs, msg, cid, wide=True) if fresh else hist
+            carry = CARRY_DAY if rolled else CARRY_NEW if fresh and any(r[2] == "me" for r in wide) else ""
+            owner_alone = ctx["is_owner"] and chat.get("chatType") == "oneOnOne"
+            # Only the owner and admins in the chat: nobody else reads the reply, so no hand-off or refusal.
+            trusted = owner_alone or bool(AUDIENCE.get(self.skey(chat["id"]), {}).get("admins_only"))
+            prompt = lambda persona: build_prompt(persona, label, ctx["sender_name"], text, wide, rules, ctx["is_owner"],
+                                                  waiting, True, code, full=True, playbooks=sorted(k for k, v in access.get("playbooks", {}).items() if v),
+                                                  jobs=self.state.setdefault("todo", {}).get(cid, []), carry=carry, wide=fresh,
+                                                  recall=fresh or bool(rolled),
+                                                  topics=notes_topics(opt(self.cfg, "notes_file")) if owner_alone and (fresh or rolled) else "",
+                                                  share="" if trusted else SHARED_OWNER if ctx["is_owner"] else SHARED_OTHER)
+            try:
+                reply = self.job_marks(cid, ask_hermes(self.cfg, "full", chat["id"], prompt(PERSONA_FULL.format(who=f"{OWNER} himself" if ctx["is_owner"] else ctx["sender_name"] + f", who {OWNER} has given the same access as himself"))))
+            except GuardClosed as e:
+                self.guard_closed(ctx, chat["id"], label, own, str(e))
+                return
+            if PRIVATE in (reply or ""):
+                if ctx["is_owner"] and not trusted:
+                    self.hand_off(ctx, chat["id"], label, own, access)
+                    return
+                reply = reply.replace(PRIVATE, "").strip() or ("" if ctx["is_owner"] else THIRD_REPLY)
             if owed:
                 reply = self.marked_answers(reply, chat, owed, watch, code)
+            reply = (reply or "").replace(NOTHING, "").strip()
             if reply:
                 self.send(chat["id"], reply)
             return
@@ -2233,13 +3130,14 @@ class Watcher:
         """the owner said something about access or rules in plain words. A tool-less model turns only his own
         message into fixed lines, one per instruction; code checks each and applies it. True if handled."""
         try:
-            out = self.ask("parse", chat["id"], PARSER + text[:1000])
+            topics = ", ".join(k.replace("-", " ") for k in sorted(load("access.json", DEFAULT_ACCESS).get("playbooks", {}))) or "(none yet)"
+            out = self.ask("parse", chat["id"], PARSER.replace("{topics}", topics) + text[:8000])
         except Exception as e:
             log(f"  level parser failed: {e}"); return False
         access = load("access.json", DEFAULT_ACCESS)
         before = json.loads(json.dumps(access))
         here, topic = chat["id"], chat.get("topic") or "untitled"
-        done, notes, handled, people = [], [], False, {}
+        done, notes, handled, people, books, noted = [], [], False, {}, False, []
 
         def who(name):
             name = name.strip()[:80]
@@ -2253,7 +3151,10 @@ class Watcher:
             return people[name.lower()]
 
         cat = catalog()
-        lines = [l.strip() for l in out.splitlines() if l.strip()][:6]
+        lines = [l.strip() for l in out.splitlines() if l.strip()]
+        # Unless the parser plainly says its lines cover the whole message, the rest of it still gets an answer.
+        rest = not any(re.fullmatch(r"REST\s+no\b.*", l, re.I) for l in lines)
+        lines = [l for l in lines if not re.match(r"REST\b", l, re.I)][:8]
         for line in sorted(lines, key=lambda l: not l.startswith("SET_")):      # levels first: a grant reads the level
             person = re.match(r"SET_PERSON\s+(.+?)\s*\|\s*([0-4])\b", line)
             room = re.match(r"SET_CHAT\s+([0-4])\b", line)
@@ -2261,9 +3162,33 @@ class Watcher:
             tool = re.match(r"TOOL_(ON|OFF)\s+(.+?)\s*\|\s*(.+)", line)
             rule = re.match(r"RULE_(CHAT|ALL)\s+(.+)", line)
             dele = re.match(r"DELEGATE_ON\s+(.+?)\s*\|\s*(.+)", line)
-            if not (person or room or box or tool or rule or dele):
+            book = re.match(r"PLAYBOOK\s+(.+?)\s*\|\s*(.+)", line)
+            fact = re.match(r"FACT\s+(.+?)\s*\|\s*(.+?)(?:\s*\|\s*(everyone|shared))?\s*$", line)
+            rscope = re.match(r"RULE_SCOPE\s+(.+?)\s*\|\s*(everyone|just me|me|private)\s*$", line, re.I)
+            if not (person or room or box or tool or rule or dele or book or fact or rscope):
                 continue
             handled = True
+            if rscope:
+                changed, line_out = rescope(access, rscope.group(1), rscope.group(2))
+                (done if changed else notes).append(line_out)
+                continue
+            scope = ("shared" if fact and fact.group(3) else "private" if chat.get("chatType") == "oneOnOne"
+                     else f"chat:{chat['id']}")
+            if fact and not note_fact(self.cfg, fact.group(1), fact.group(2).strip()[:300], scope):
+                book = re.match(r"(.+?)\|(.+)", "things to know|" + fact.group(2))      # nowhere to keep notes: a playbook holds it
+            elif fact:
+                noted.append(f"Noted: {fact.group(2).strip()[:300]}")
+                continue
+            if book:
+                note = book.group(2).strip()[:300]
+                kind = same_topic(book.group(1), [k for k, v in access.setdefault("playbooks", {}).items() if v])
+                have = access["playbooks"].setdefault(kind, [])
+                if any(line_key(note) == line_key(r) for r in have):
+                    notes.append(f"I already have that in the {kind.replace('-', ' ')} playbook.")
+                else:
+                    have.append(note); books = True
+                    done.append(f"Added to my {kind.replace('-', ' ')} playbook: {note}")
+                continue
             if dele:
                 hit = who(dele.group(1).strip())
                 if hit:
@@ -2299,12 +3224,23 @@ class Watcher:
                 (done if changed else notes).append(line)
             elif rule:
                 key = "*" if rule.group(1) == "ALL" or chat.get("chatType") == "oneOnOne" else here
-                note = rule.group(2).strip()[:300]
-                access["rules"].setdefault(key, []).append(note)
-                access["rules"][key] = access["rules"][key][-20:]
+                said = re.match(r"(.+?)\s*\|\s*everyone\s*$", rule.group(2).strip(), re.I)
+                note = (said.group(1) if said else rule.group(2)).strip()[:300]
+                have = access["rules"].setdefault(key, [])
+                if any(line_key(note) == line_key(r) for r in have):
+                    notes.append(f"I already have that one: {note}")
+                    continue
+                have.append(note)           # never dropped to make room: the owner removes rules himself, with /forget
                 if key != "*":
                     access["chat_names"][key] = topic
-                done.append(f"I'll stick to this {'everywhere' if key == '*' else 'in this chat'}: {note}")
+                else:                       # new everywhere-rules are his own unless they limit the assistant for anyone
+                    access.setdefault("rule_scopes", {})[note] = "everyone" if said else "just me"
+                done.append(f"I'll stick to this {'everywhere' if key == '*' else 'in this chat'}"
+                            + ("" if key != "*" else ", for everyone" if said else ", when it's you I'm working for")
+                            + f": {note}")
+                if len(have) > RULES_MANY:
+                    notes.append(f"That makes {len(have)} always-on instructions {'everywhere' if key == '*' else 'in this chat'}. "
+                                 "Each one rides along with every message, so /rules lists them and /forget <n> drops any you no longer need.")
             else:
                 if person:
                     hit = who(person.group(1))
@@ -2331,10 +3267,18 @@ class Watcher:
         if done:
             self.state["undo"] = before
             save("access.json", access)
+            if books:
+                write_playbooks(access, self.cfg)
             log("  rule change: " + " | ".join(done)[:300])
-        if done or notes:
-            self.send(here, "\n".join((["Done."] if done else []) + done + notes + (["Send /undo to reverse it."] if done else [])))
-        return handled
+        if noted:
+            log("  noted: " + " | ".join(noted)[:300])
+        if done or notes or noted:
+            # When the message holds more than what was saved, it carries on to a full reply (see handle), so the
+            # confirmation must not read as the answer to all of it.
+            saved = done or noted
+            head = ["Saved. Reading the rest of your message now."] if saved and rest else ["Done."] if saved else []
+            self.send(here, "\n".join(head + done + noted + notes + (["Send /undo to reverse it."] if done else [])))
+        return ("rest" if rest else True) if handled else False
 
     def marked_answers(self, reply, chat, owed, watch, code=""):
         """the owner answered a waiting request in his own words and his Hermes marked it. Carry it out here, where
@@ -2409,14 +3353,26 @@ class Watcher:
             mode, tools = "full", None
             persona = PERSONA_OWNER_OK.format(name=req["sender_name"], what=req["what"].replace('"', "'").replace("{", "(").replace("}", ")"))
         prompt = build_prompt(persona, req["label"], req["sender_name"], req["text"], [],
-                              rules_for(access, req["chat_id"]), full=mode == "full")
+                              rules_for(access, req["chat_id"], owner=False, share=opt(self.cfg, "rules_share")),
+                              full=mode == "full")
         beat = self.pulse(req["chat_id"], acked=True)       # "On it now" has just been said; the check-ins follow
+        try:
+            members = self.chat_members(req["chat_id"])
+        except Exception:
+            members = {}
+        rctx = {"chat_id": req["chat_id"], "chat_type": "oneOnOne" if req.get("label") == "private chat" else "group",
+                "is_owner": False, "owner_in_chat": self.owner_id in members, "sender_id": req.get("sender_id")}
+        AUDIENCE[self.skey(req["chat_id"])] = audience_record(rctx, members, access, self.owner_id, None, kind="approved",
+                                                              tenant=self.cfg.get("tenant_id"))
 
         def job(watch):
             try:
                 self.send(req["chat_id"], self.ask(mode, self.skey(req["chat_id"]), prompt, None, watch, tools, beat))
             except Stopped:
                 raise
+            except GuardClosed as e:
+                self.guard_closed({"is_owner": False, "sender_name": req["sender_name"], "approved": True},
+                                  req["chat_id"], req["label"], req["text"], str(e))
             except Exception as e:
                 log(f"  ERROR on approved request: {e}")
                 self.send(req["chat_id"], f"Sorry, I hit a problem doing that. I've let {OWNER} know.")
@@ -2521,6 +3477,86 @@ class Watcher:
             time.sleep(self.cfg["poll_seconds"])
 
 # ---------------------------------------------------------------- self-test of the rules
+def t_guard():
+    """Item 4: the heartbeat before a shared turn and the proof after it."""
+    d = tempfile.mkdtemp(prefix="guard-")
+    cfg = {"guard_heartbeat": os.path.join(d, "hb.json"), "guard_gateway_pid": os.path.join(d, "gw.pid")}
+
+    def world(ok=True, age=10, pid=42, gw=42):
+        with open(cfg["guard_heartbeat"], "w") as f:
+            json.dump({"ok": ok, "t": time.time() - age, "pid": pid, "checks": {}}, f)
+        with open(cfg["guard_gateway_pid"], "w") as f:
+            json.dump({"pid": gw}, f)
+        return guard_ready(cfg)[0]
+    out = [(world() is True, "guard: a fresh, passing heartbeat from the running gateway lets a shared turn run"),
+           (world(age=200) is False, "guard: a heartbeat over 3 minutes old closes the turn"),
+           (world(ok=False) is False, "guard: a failed self-check closes the turn"),
+           (world(pid=41) is False, "guard: a heartbeat from another process (an old gateway) closes the turn")]
+    os.remove(cfg["guard_heartbeat"])
+    out.append((guard_ready(cfg)[0] is False, "guard: no heartbeat closes the turn"))
+    stream = "\n".join(json.dumps(e) for e in [{"type": "text", "text": "hi"}, {"type": "tool_use", "name": "terminal", "tool_call_id": "A"},
+                                               {"type": "tool_use", "name": "read_file", "tool_call_id": "B"}, {"type": "tool_use", "name": "web_search"}, "x"])
+    calls = turn_tool_calls(stream + "\nnot json")
+    out.append((calls == [("A", "terminal"), ("B", "read_file"), (None, "web_search")], "guard: every tool Hermes started is read from its output"))
+    with open(os.path.join(d, "tommy-f-g.proof"), "w") as f:
+        for e in [{"t": time.time() - 999, "id": "B", "tool": "read_file"}, {"t": time.time(), "id": "A", "tool": "terminal"},
+                  {"t": time.time(), "id": "W", "tool": "web_search"}, {"t": time.time(), "kind": "proc", "proc": "p1"}]:
+            f.write(json.dumps(e) + "\n")
+    since = time.time() - 60
+    out += [(proof_missing("tommy-f-g", calls, since, d) == ["B"], "guard: a tool call with no proof from this turn is caught (an older proof line does not count)"),
+            (proof_missing("tommy-f-g", calls[:1] + calls[2:], since, d) == [], "guard: a turn whose every call has proof passes"),
+            (proof_missing("tommy-f-g", [(None, "web_search"), (None, "web_search")], since, d) == ["web_search"], "guard: calls without an id are matched by count"),
+            (proof_missing("tommy-f-none", calls, since, d) == ["A", "B", "web_search"], "guard: no proof file at all withholds the reply"),
+            (owner_private({"private": True, "sender_is_owner": True}) and not owner_private({"private": True, "sender_is_owner": False})
+             and not owner_private(None), "guard: only the owner in his own private chat is never checked")]
+    # memory_guard: an install without the tuned-memory plugin is not blocked; one with it is checked
+    h = os.path.join(d, "hermes")
+    os.makedirs(os.path.join(h, "plugins", "tuned-memory"))
+    conf = lambda text: open(os.path.join(h, "config.yaml"), "w").write(text)
+    conf("plugins:\n  clone_timeout_seconds: 300\n\n# a comment\n  enabled:\n    - tuned-health\n    - tuned-memory\n  disabled: []\nmodel:\n  default: x\n")
+    out += [(guard_required({"memory_guard": "auto"}, h) is True, "memory guard auto: required when the tuned-memory plugin is installed and enabled"),
+            (guard_required({}, h) is True, "memory guard: auto is the default"),
+            (guard_required({"memory_guard": "off"}, h) is False, "memory guard off: never required")]
+    conf("plugins:\n  enabled: [tuned-health, tuned-memory]\n  disabled:\n    - tuned-memory\n")
+    out.append((guard_required({"memory_guard": "auto"}, h) is False, "memory guard auto: a plugin listed as disabled is not required"))
+    conf("plugins:\n  enabled:\n    - tuned-health\nother:\n  enabled:\n    - tuned-memory\n")
+    out.append((guard_required({"memory_guard": "auto"}, h) is False, "memory guard auto: installed but not enabled is not required"))
+    shutil.rmtree(os.path.join(h, "plugins"))
+    conf("plugins:\n  enabled:\n    - tuned-memory\n")
+    out += [(guard_required({"memory_guard": "auto"}, h) is False, "memory guard auto: an install without the plugin is not blocked"),
+            (guard_required({"memory_guard": "on"}, h) is True, "memory guard on: required even without the plugin"),
+            (guard_required({"memory_guard": "auto"}, os.path.join(d, "no-hermes")) is False, "memory guard auto: no Hermes folder at all is not blocked")]
+    shutil.rmtree(d, ignore_errors=True)
+    return out
+
+
+def t_stt_python():
+    """Item 3: the Python that runs transcribe.py, when ~/.hermes/tools has none."""
+    global log
+    d, said, real_glob, real_which, real_exe, real_log = tempfile.mkdtemp(prefix="stt-"), [], glob.glob, shutil.which, sys.executable, log
+    stub = os.path.join(d, "hermes")
+    with open(stub, "w") as f:
+        f.write("#!/bin/sh\necho 'Hermes runtime:'\necho '[\"" + real_exe + "\", \"-m\", \"hermes\"]'\n")
+    os.chmod(stub, 0o755)
+    W = lambda cfg: (lambda w: (setattr(w, "cfg", cfg), w)[1])(Watcher.__new__(Watcher))
+    try:
+        glob.glob, shutil.which, log = (lambda pat: []), (lambda name: None), said.append
+        from_hermes = W({"hermes_bin": stub}).stt_python()
+        sys.executable = "/no/such/python"
+        fallback = W({"hermes_bin": os.path.join(d, "missing")}).stt_python()
+        sys.executable = real_exe
+        last = W({"hermes_bin": os.path.join(d, "missing")}).stt_python()
+        sys.executable = ""
+        none = W({"hermes_bin": os.path.join(d, "missing")})
+        heard = none.transcribe([{"content": "{}"}])
+    finally:
+        glob.glob, shutil.which, sys.executable, log = real_glob, real_which, real_exe, real_log
+        shutil.rmtree(d, ignore_errors=True)
+    return [(from_hermes == real_exe, "voice: with no ~/.hermes/tools Python, the one Hermes runs on is used"),
+            (fallback is None and last == real_exe, "voice: with neither, the watcher's own Python is used"),
+            (heard == "" and any("no Python found" in m for m in said), "voice: no Python at all is logged in one line, not a crash")]
+
+
 def selftest():
     base = {"sender_id": "u2", "sender_email": "sarah@example.com", "sender_external": False,
             "is_owner": False, "chat_id": "c1", "chat_type": "group", "owner_in_chat": True, "addressed": True, "text": f"{BOT}, hi"}
@@ -2544,8 +3580,12 @@ def selftest():
     def MB(acc, on):
         grant_tool(acc, CAT, S, "Sarah", "mailbox", on, 2)
         return acc["mailbox"]
-    global catalog, model_list, default_model, log
+    global catalog, model_list, default_model, log, load, save, write_playbooks, load_memo
     real_log, log = log, (lambda m: None)       # the tests must not write to the live log
+    TMP = tempfile.mkdtemp(prefix="watcher-selftest-")
+    TCFG = {**DEFAULT_CONFIG, "playbook_dir": os.path.join(TMP, "skills"), "notes_file": os.path.join(TMP, "notes.md")}
+    real_wp = write_playbooks                   # ... nor to the real skills or notes
+    write_playbooks = lambda access, cfg=None, gone=(): real_wp(access, TCFG if cfg is None else cfg, gone)
     real_catalog, catalog = catalog, (lambda: CAT)
     real_models, model_list, MS = (model_list, default_model), (lambda: MODELS_BUILTIN), {}
     default_model = lambda: ("claude-opus-5-5", "anthropic")
@@ -2700,6 +3740,95 @@ def selftest():
             time.time = real
         return sent
 
+    def t_said(parser_out, access=None, cfg=None, text="x", chat_type="group"):
+        """level_request with a canned parser answer: (what it returned, what was posted, access afterwards)."""
+        global load, save
+        w, sent = Watcher.__new__(Watcher), []
+        acc = json.loads(json.dumps(access or DEFAULT_ACCESS))
+        w.cfg, w.state = {**TCFG, **(cfg or {})}, {"pending": {}, "next_id": 1}
+        w.ask = lambda mode, key, prompt, *a, **k: parser_out
+        w.send = lambda cid, t: sent.append(t)
+        w.find_person, w.chat_members = (lambda name, members: []), (lambda cid: {})
+        real = load, save
+        load, save = (lambda name, default: acc if name == "access.json" else default), (lambda name, data, private=False: None)
+        try:
+            got = w.level_request({"is_owner": True}, {"id": "c1", "chatType": chat_type, "topic": "T"}, text)
+        finally:
+            load, save = real
+        return got, sent, acc
+
+    def t_day(last_hours_ago, turns=40, c=0, hour=4):
+        """new_day for a conversation last used that many hours ago: (old conversation or "", the chat's new generation)."""
+        global load_memo
+        w = Watcher.__new__(Watcher)
+        w.cfg, w.state = {**TCFG, "fresh_start_hour": hour}, {"gen": {}, "top": {}, "titles": {}, "model": {}, "effort": {}}
+        real, load_memo = load_memo, (lambda session: {"last": time.time() - last_hours_ago * 3600, "turns": turns, "c": c})
+        try:
+            return w.new_day("c1"), w.state["gen"].get("c1", 0), w.state["titles"].get("c1", {})
+        finally:
+            load_memo = real
+
+    def t_jobs():
+        w = Watcher.__new__(Watcher); w.state = {}
+        a = w.job_marks("c1", "On it.\n[[JOB: chase Michael for the letter of confidence]]")
+        b = w.job_marks("c1", "Still waiting.\n[[JOB: Chase Michael for the letter of confidence]]")       # the same job again
+        open1 = [j["text"] for j in w.state["todo"]["c1"]]
+        c = w.job_marks("c1", "He sent it, all done.\n[[JOB-DONE 1]]")
+        return (a, b, open1, c, w.state["todo"]["c1"]) == ("On it.", "Still waiting.", ["chase Michael for the letter of confidence"], "He sent it, all done.", [])
+
+    def t_jobs_cmd():
+        w, sent = Watcher.__new__(Watcher), []
+        w.state = {"gen": {}, "top": {}, "cut": {}, "titles": {}, "todo": {"c1": [{"n": 4, "text": "ring the plumber", "at": time.time()}]}}
+        w.send = lambda cid, t: sent.append(t)
+        for text in ("/jobs", "/jobs done 9", "/jobs done 4", "/jobs"):
+            w.session_command(text, {"id": "c1"}, {}, {})
+        return ("#4 ring the plumber (today)" in sent[0] and "No open job" in sent[1] and sent[2] == "Closed #4: ring the plumber"
+                and sent[3] == "Nothing open in this chat." and w.state["todo"]["c1"] == [])
+
+    def t_trim():
+        T = lambda hist, text="hi", rules=("Call her Sam.",), jobs=None, books=(), waiting=(), code="": build_prompt(
+            "PERSONA " * 300, "private chat", f"{OWNER_FULL}", text, hist, rules, True, waiting, True, code, full=True, playbooks=books, jobs=jobs)
+        J = [{"n": 3, "text": "chase Michael", "at": time.time()}]
+        p1 = T([(f"{OWNER}", "first ask", "sender")], "please email Robin", jobs=J, books=("bills-paid",))
+        s1, m1 = trim_prompt(p1, None, 0)
+        m1["seen"].append(line_key("Done, emailed her."))
+        H2 = [(f"{OWNER}", "first ask", "sender"), (f"{OWNER}", "please email Robin", "sender"), (f"{BOT}", "Done, emailed her.", "me"), ("Sam", "morning\nall", "other")]
+        s2, m2 = trim_prompt(T(H2, "now book the car", jobs=J, books=("bills-paid",)), m1, 0)
+        s3, m3 = trim_prompt(T(H2, "and the plumber", rules=("Call her Sam.", "Never email Bob."), jobs=J + [{"n": 4, "text": "book the car", "at": time.time()}]), m2, 0)
+        s4, m4 = trim_prompt(T(H2, "x", jobs=J), m3, 1)
+        s5, _ = trim_prompt(T(H2, "y", jobs=J), m4, None)
+        s6, _ = trim_prompt(T(H2, "z", jobs=J), {**m4, "n": REFRESH_EVERY}, 1)
+        sa, ma = trim_prompt(T(H2, "yes to 4", waiting=(("#4 Sam", "cal"),), code="ab12cd"), m4, 1)
+        sb, _ = trim_prompt(T(H2, "yes again", waiting=(("#4 Sam", "cal"),), code="ff0011"), ma, 1)
+        _, mc = trim_prompt(T([(f"{OWNER}", "a" * 40, "sender")], "c"), None, 0)
+        sd, _ = trim_prompt(T([(f"{OWNER}", "a" * 40, "sender"), (f"{OWNER}", "c", "sender")], "d"), mc, 0)
+        return [
+            (str(p1).startswith(f"New message from {OWNER_FULL}:\nplease email Robin") and s1 == str(p1), f"{OWNER}'s Hermes: the new message leads the prompt, and a conversation's first message goes in full"),
+            ("PERSONA" not in s2 and "Call her Sam" not in s2 and s2.startswith(f"New message from {OWNER_FULL}:\nnow book the car"), "after that, unchanged instructions and standing rules are not sent again"),
+            ("Sam: morning\nall" in s2 and "first ask" not in s2 and "Done, emailed her" not in s2, "only chat lines Hermes hasn't had are sent, and a line with line breaks counts as one"),
+            ("#3 chase Michael" in s1 and "playbook-bills-paid" in s1 and "#3 chase Michael" not in s2 and "playbook-bills-paid" not in s2 and "[[JOB-DONE n]] work as before" in s2, "unchanged open jobs and playbook names are not sent again"),
+            ("Never email Bob." in s3 and "#4 book the car" in s3, "a changed rule or a new open job is sent in full"),
+            ("PERSONA" in s4 and "Call her Sam" in s4 and "#3 chase Michael" in s4, "after Hermes summarises the conversation, everything goes again in full"),
+            ("PERSONA" in s5 and "PERSONA" in s6, "everything also goes in full when Hermes' record can't be read, and on every 20th message"),
+            ("[[APPROVE-ff0011" in sb, "the approval list with its one-time code is always sent"),
+            (f"[new] {OWNER}: " + "a" * 40 in sd, f"{OWNER}'s own unanswered messages are always sent"),
+            (prompt_mark(s2).startswith(f"New message from {OWNER_FULL}: now book") and prompt_mark(build_prompt("P", "private chat", "Sarah", "the actual ask", [])).endswith("the actual ask"),
+             "a reply is matched to its prompt by the new message, wherever in the prompt that sits"),
+            (m2["turns"] == 2 and m2["last"] > 0 and m4["n"] == 1 and m4["turns"] == 4, "each conversation records how long it is and when it last ran"),
+        ]
+
+    def t_books():
+        root = TCFG["playbook_dir"]
+        acc = {"playbooks": {"bills-paid": ["Save the invoice PDF."], "empty-one": []}}
+        real_wp(acc, TCFG)
+        made = open(os.path.join(root, "playbook-bills-paid", "SKILL.md")).read()
+        real_wp({}, TCFG)                                           # access.json failed to load: nothing may be removed
+        kept = os.path.isfile(os.path.join(root, "playbook-bills-paid", "SKILL.md"))
+        real_wp({"playbooks": {"bills-paid": []}}, TCFG)            # the owner emptied it
+        gone = not os.path.exists(os.path.join(root, "playbook-bills-paid"))
+        return "name: playbook-bills-paid" in made and "- Save the invoice PDF." in made and kept and gone
+
+    R20 = A(rules={"*": [f"rule number {i}" for i in range(1, 21)]})
     checks = [
         (acts_for(DCX(), DA, 2, DCAT) == ["calendar", "mailbox"], f"a delegate acts with {OWNER}'s tools in a group {OWNER} is in"),
         (acts_for(DCX(chat_type="oneOnOne"), DA, 2, DCAT) == [], f"a delegate does not act for {OWNER} in a private chat"),
@@ -2748,6 +3877,52 @@ def selftest():
         (clean_reply("I looked up their address. This is the reply to post:\n\nHappy to, Morgan.") == "Happy to, Morgan.", "working notes stripped"),
         (clean_reply("Happy to, Morgan.\nWhat should it say?") == "Happy to, Morgan.\nWhat should it say?", "normal reply untouched"),
         (rules_for(A(rules={"*": ["a"], "c1": ["b"], "c2": ["c"]}), "c1") == ["a", "b"], "rules: everywhere plus this chat only"),
+        ((lambda r: r["private"] and r["sender_is_owner"] and r["owner_present"] and [m["level"] for m in r["members"]] == [4, None])
+         (audience_record({**base, "is_owner": True, "chat_type": "oneOnOne", "sender_id": "own"},
+                          {"own": {"email": "owner@x"}, "me": {"email": "bot@x"}}, A(), "own", "m1", me_id="me")),
+         "audience: the owner's private chat is recorded as private, from the owner"),
+        ((lambda r: not r["private"] and not r["sender_is_owner"] and r["owner_present"] and {m["id"]: m["level"] for m in r["members"]} == {"own": 4, "u2": 3})
+         (audience_record(base, {"own": {"email": "owner@x"}, "u2": {"email": S, "tenantId": "t"}}, A(levels={S: 3}), "own", "m2", tenant="t")),
+         "audience: a colleague in a group is recorded as someone else's turn, with each member's level"),
+        ((lambda r: r["outside"] and r["yes"])(audience_record({**base, "is_owner": True, "text": "yes"}, {}, A(), "own", "m4"))
+         and audience_record({**base, "is_owner": True, "chat_type": "oneOnOne", "text": f"{BOT}, yes please"}, {}, A(), "own", "m5")["yes"]
+         and not audience_record({**base, "is_owner": True, "chat_type": "oneOnOne", "text": "yes, and cc Sam"}, {}, A(), "own", "m6")["yes"]
+         and not audience_record({**base, "chat_type": "oneOnOne", "text": "yes"}, {}, A(), "own", "m7")["yes"]
+         and audience_record({**base, "is_owner": True, "chat_type": "oneOnOne", "text": "hi", "quoted": "u2"}, {}, A(), "own", "m8")["outside"]
+         and audience_record({**base, "is_owner": True, "chat_type": "oneOnOne", "text": "---------- Forwarded message ---------\nFrom: a@b.com"}, {}, A(), "own", "m9")["outside"]
+         and not audience_record({**base, "is_owner": True, "chat_type": "oneOnOne", "text": "save sam@x.com"}, {}, A(), "own", "m10")["outside"]
+         and audience_record({**base, "is_owner": True, "text": "hi"}, {}, A(), "own", "m11")["outside"],
+         "audience: outside content (a group, a quote, a file, a forward) and the owner's bare yes are recorded for the injection gate"),
+        ((lambda r: not r["private"] and r["sender_is_owner"])(audience_record({**base, "is_owner": True}, {}, A(), "own", "m3")),
+         "audience: the owner in a group is recorded as a shared chat, from the owner"),
+        ((lambda r: r["admins_only"])(audience_record({**base, "is_owner": True, "sender_id": "own"},
+                                                      {"own": {"email": "owner@x"}, "u2": {"email": S}, "me": {"email": "bot@x"}},
+                                                      A(levels={S: 4}), "own", "m12", me_id="me"))
+         and not audience_record({**base, "is_owner": True, "sender_id": "own"},
+                                 {"own": {"email": "owner@x"}, "u2": {"email": S}, "me": {"email": "bot@x"}},
+                                 A(levels={S: 3}), "own", "m13", me_id="me")["admins_only"],
+         "audience: a chat of only the owner, level 4 admins and the assistant counts as admins only; anyone else in it does not"),
+        ((lambda d: (lambda recs: len(recs) == 50 and recs[-1]["msg"] == "m59" and recs[0]["msg"] == "m10"
+                     and recs[-1]["prompt_sha"] == hashlib.sha256(b"prompt 59").hexdigest()
+                     and oct(os.stat(os.path.join(d, "tommy-f-abc.jsonl")).st_mode & 0o777) == "0o600")
+                    ([json.loads(l) for l in open(os.path.join(d, "tommy-f-abc.jsonl"))]))
+         ((lambda d: [write_audience("tommy-f-abc", {"msg": f"m{i}", "private": True, "sender_is_owner": True}, f" prompt {i} \n", d)
+                      for i in range(60)] and d)(tempfile.mkdtemp(prefix="aud-"))),
+         "audience: one line per call, the last 50 kept, private to this user, matched by the exact text sent"),
+        ((lambda r: r["kind"] == "unknown" and not r["private"] and not r["sender_is_owner"])
+         (write_audience("tommy-f-x", None, "p", tempfile.mkdtemp(prefix="aud-"))),
+         "audience: a call with no record is written as the strictest case"),
+        (rules_for(A(rules={"*": ["Never sign anything.", "Call Robin Sam."], "c1": ["b"]}), "c1", owner=False) == ["Never sign anything.", "b"],
+         "rule scopes: someone else's turn gets the guardrail and this chat's rules, not the owner's own everywhere-rules"),
+        (rules_for(A(rules={"*": ["Never sign anything.", "Call Robin Sam."]}), "c1", owner=True) == ["Never sign anything.", "Call Robin Sam."],
+         "rule scopes: the owner's own turn gets every rule"),
+        (rules_for(A(rules={"*": ["Call Robin Sam."]}), "c1", owner=False, share="all") == ["Call Robin Sam."],
+         "rule scopes: rules_share 'all' keeps the old behaviour"),
+        (rules_for(A(rules={"*": ["Never email Bob."]}, rule_scopes={"Never email Bob.": "just me"}), "c1", owner=False) == [],
+         "rule scopes: a scope the owner chose beats the guardrail guess"),
+        ([rule_scope({}, r) for r in (f"Leave all signing to {OWNER} for now.", "Don't make any payments.", f"Tell {OWNER} when it makes sense to switch.",
+                                      f"Never say something is done without reading the rest of {OWNER}'s message.")]
+         == ["everyone", "everyone", "just me", "just me"], "rule scopes: guardrails are for everyone, rules about the owner are his own"),
         (f"Standing instructions from {OWNER}" in build_prompt("P", "group chat 'x'", "Sarah", "hi", [], ["Call her Sam."]), "rules reach the prompt"),
         (load("no-such-file.json", DEFAULT_ACCESS)["levels"] is not DEFAULT_ACCESS["levels"], "defaults are copied, not shared"),
         (session_name("full", "19:abc") != session_name("full", "19:abc#g1") and session_name("full", "19:abc") != session_name("full", "19:xyz"), "each chat and each /new has its own conversation"),
@@ -2899,11 +4074,95 @@ def selftest():
         (t_pulse(10) == [], "nothing is said about waiting until a request has run a while"),
         ((lambda s: len(s) == 1 and s[0][0] == "c1" and s[0][1] in lines_for("on_it"))(t_pulse(50)), "after 45 seconds a request gets one on-it line, and only one"),
         ((lambda s: len(s) == 1 and "5 minutes" in s[0][1])(t_pulse(300, acked=True)), "a task still running after four minutes checks in and says how long it has been"),
-    ]
+        # ---- nothing the owner says is dropped: the rest of a message, old rules, procedures, facts and unfinished jobs
+        ((lambda g: g[0] == "rest" and g[1][0].startswith("Saved. Reading the rest of your message now."))(t_said("RULE_ALL Call her Sam.\nREST yes")), "a message with a standing instruction and more: the instruction is saved and the rest still gets its answer"),
+        ((lambda g: g[2]["rules"]["*"] == [f"Never commit {OWNER} to money."] and g[2]["rule_scopes"] == {f"Never commit {OWNER} to money.": "everyone"}
+                    and "for everyone" in g[1][0])(t_said(f"RULE_ALL Never commit {OWNER} to money. | everyone\nREST no")),
+         "rule scopes: a RULE_ALL marked everyone is saved for everyone, without the marker"),
+        ((lambda g: g[2]["rule_scopes"] == {"Call her Sam.": "just me"} and "when it's you I'm working for" in g[1][0])(t_said("RULE_ALL Call her Sam.\nREST no")),
+         f"rule scopes: a new everywhere-rule defaults to just {OWNER}"),
+        ((lambda a: run_command("/rules", C(is_owner=True), a, {})[0] == "1. Never sign. (everywhere, everyone)\n2. Call her Sam. (everywhere, just me)"
+                    and run_command("/forget 2", C(is_owner=True), a, {})[0] == "Forgotten: Call her Sam." and a["rule_scopes"] == {"Never sign.": "everyone"})
+         (A(rules={"*": ["Never sign.", "Call her Sam."]}, rule_scopes={"Never sign.": "everyone", "Call her Sam.": "just me"})),
+         "rule scopes: /rules shows each rule's scope and /forget drops it"),
+        ((lambda g: g[0] == "rest" and g[2]["chat_levels"] == {"c1": 2})(t_said("SET_CHAT 2\nREST yes")), "a message with an access change and more: the change is made and the rest still gets its answer"),
+        ((lambda g: g[0] is True and g[1][0].startswith("Done."))(t_said("SET_CHAT 2\nREST no")), "a message that is only an access change gets its confirmation and nothing more"),
+        (t_said("RULE_ALL Call her Sam.")[0] == "rest" and t_said("NONE\nREST yes")[0] is False, "unless the parser says a message was only instructions, the rest of it is answered; a message with none goes straight to a reply"),
+        (NOTHING in PARSER or "REST no" in PARSER, "the parser is asked whether anything else in the message needs an answer"),
+        ((lambda g: g[2]["rule_scopes"] == {"Call her Sam.": "everyone"} and "Everyone I work with now gets this one" in g[1][0])
+         (t_said("RULE_SCOPE 1 | everyone\nREST no", A(rules={"*": ["Call her Sam."]}, rule_scopes={"Call her Sam.": "just me"}))),
+         "rule scopes in plain words: rule 1 for everyone"),
+        ((lambda g: g[2]["rule_scopes"]["Never sign."] == "just me" and "just for when it's you" in g[1][0])
+         (t_said("RULE_SCOPE never sign | just me\nREST no", A(rules={"*": ["Never sign.", "Call her Sam."]}))),
+         f"rule scopes in plain words: by its words, back to just {OWNER}"),
+        ((lambda g: g[2]["rule_scopes"] == {"Call her Sam.": "everyone"})
+         (t_said("RULE_SCOPE LAST | everyone\nREST no", A(rules={"*": ["Never sign.", "Call her Sam."]}))),
+         "rule scopes in plain words: LAST is the newest rule"),
+        ((lambda g: "rule_scopes" not in g[2] or g[2]["rule_scopes"] == {})
+         (t_said("RULE_SCOPE call | everyone\nREST no", A(rules={"*": ["Call her Sam.", "Call Kyle on Fridays."]}))),
+         "rule scopes in plain words: words that match two rules change nothing"),
+        ((lambda a: rescope(a, "2", "everyone") == (False, "Rule 2 only applies in one chat or one kind of job, so it already goes no further.")
+                    and rescope(a, "9", "everyone")[0] is False and rescope(a, "1", "me") == (False, "That one is already just for you: Never sign."))
+         (A(rules={"*": ["Never sign."], "c1": ["Be brief."]}, rule_scopes={"Never sign.": "just me"})),
+         "rule scopes in plain words: chat rules, missing numbers and no-change answers"),
+        ((lambda g: len(g[2]["rules"]["*"]) == 21 and g[2]["rules"]["*"][0] == "rule number 1" and any("/forget" in l for l in g[1]))(t_said("RULE_ALL Never email Bob.\nREST no", R20)), f"a 21st standing rule pushes none of the old ones out, and {OWNER} is told the list is long"),
+        ((lambda g: g[2]["rules"]["*"].count("rule number 3") == 1 and "already have" in g[1][0])(t_said("RULE_ALL Rule number 3\nREST no", R20)), "a rule he has already given is not saved twice"),
+        ((lambda g: g[2]["playbooks"] == {"bills-paid": ["Save the invoice PDF in the right folder."]} and g[2]["rules"] == {} and "bills paid playbook" in g[1][0]
+          and "Save the invoice PDF" in open(os.path.join(TCFG["playbook_dir"], "playbook-bills-paid", "SKILL.md")).read())(t_said("PLAYBOOK bills paid | Save the invoice PDF in the right folder.\nREST no")),
+         "a procedure for one kind of job goes into that playbook, as a skill, and not onto the always-on list"),
+        ((lambda g: g[2]["rules"] == {} and g[2]["playbooks"] == {} and f"Noted: Robin is {OWNER}'s wife." in g[1][0] and "/undo" not in g[1][0]
+          and f"[family robin] [chat:c1] Robin is {OWNER}'s wife." in open(TCFG["notes_file"]).read())(t_said(f"FACT Family Robin | Robin is {OWNER}'s wife.\nREST no")), "a fact to keep goes into the notes file under its topic, tagged with the chat it was said in"),
+        ((lambda g: "[office wifi] [private] The wifi code is on the router." in open(TCFG["notes_file"]).read())(
+            t_said("FACT office wifi | The wifi code is on the router.\nREST no", chat_type="oneOnOne")),
+         f"note scope: a fact from {OWNER}'s private chat is private"),
+        ((lambda g: "Noted: Sam runs payroll." in g[1][0] and "[team payroll] [shared] Sam runs payroll." in open(TCFG["notes_file"]).read())(
+            t_said("FACT team payroll | Sam runs payroll. | everyone\nREST no")),
+         f"note scope: {OWNER} saying anyone may know it marks the fact shared, and the marker stays out of the fact"),
+        ((lambda p: (lambda t: t.startswith("Topics in your notes") and "team payroll" in t and t.index("team payroll") < t.index("family robin")
+                     and len(notes_topics(p, limit=60)) <= 60 and notes_topics("/nonexistent/notes.md") == "")(notes_topics(p)))(TCFG["notes_file"]),
+         "topics line: the notes' topics, newest first, capped"),
+        ("Topics in your notes: a" in build_prompt("P", "private chat", f"{OWNER}", "hi", [], full=True, topics="Topics in your notes: a")
+         and "Topics in your notes" not in build_prompt("P", "private chat", f"{OWNER}", "hi", [], full=True),
+         "topics line: rides only when given"),
+        ((lambda g: g[2]["playbooks"] == {"things-to-know": [f"Robin is {OWNER}'s wife."]})(t_said(f"FACT family | Robin is {OWNER}'s wife.\nREST no", cfg={"notes_file": ""})), "with no notes file, a fact is kept in a playbook instead of being lost"),
+        (same_topic("Vacancies", ["vacancies-and-rent", "bills-paid"]) == "vacancies-and-rent" and same_topic("rent and vacancies", ["vacancies-and-rent"]) == "vacancies-and-rent"
+         and same_topic("lease renewals", ["vacancies-and-rent"]) == "lease-renewals" and same_topic("bills", ["bills-paid", "bills-unpaid"]) == "bills",
+         "a procedure joins the playbook it overlaps with by name, and a new kind of job gets its own"),
+        ((lambda g: g[2]["playbooks"] == {"vacancies-and-rent": ["old line", f"Tell {OWNER} after six weeks."]})(t_said(f"PLAYBOOK vacancies | Tell {OWNER} after six weeks.\nREST no", A(playbooks={"vacancies-and-rent": ["old line"]}))),
+         "a procedure the parser files under a shorter name still lands in the existing playbook"),
+        (t_books(), f"a playbook's skill file is written from {OWNER}'s list, survives a failed read of that list, and goes when he empties it"),
+        ((lambda a: [r for _, _, r in rule_rows(a)] == ["r1", "p1"] and "playbook: bills paid" in run_command("/rules", C(is_owner=True), a, {})[0]
+          and run_command("/forget 2", C(is_owner=True), a, {})[0] == "Forgotten: p1" and a["playbooks"]["bills-paid"] == [])(A(rules={"*": ["r1"]}, playbooks={"bills-paid": ["p1"]})), "/rules lists playbook lines too, and /forget removes one"),
+        (playbook_lines({"playbooks": {"bills-paid": ["Save the PDF."]}}) == ["Bills paid: Save the PDF."] and "[[JOB" not in BP([]) and "playbook-" not in BP([]), f"people without {OWNER}'s Hermes get his procedures as plain instructions, and no job or skill lines"),
+        (t_jobs_cmd(), "/jobs lists a chat's open jobs and /jobs done <n> closes one"),
+        (t_jobs(), f"a job {BOT} can't finish in one reply goes on the chat's list, is not listed twice, and comes off when done; the marker lines are never posted"),
+        ("#7 ring the plumber (today)" in build_prompt("P", "private chat", f"{OWNER}", "hi", [], full=True, jobs=[{"n": 7, "text": "ring the plumber", "at": time.time()}]) and "(none open)" in build_prompt("P", "private chat", f"{OWNER}", "hi", [], full=True, jobs=[]), f"{OWNER}'s Hermes sees the chat's open jobs with every new conversation"),
+        ((lambda g: g[0].startswith("tommy-f-") and g[1] == 1 and g[2]["0"].startswith("up to "))(t_day(30)), "a long conversation starts afresh on a new day, and the old one is named so /resume finds it"),
+        (t_day(1)[0] == "" and t_day(30, turns=5)[0] == "" and t_day(30, turns=5, c=2)[0] != "" and t_day(30, hour=-1)[0] == "", "no fresh start while the chat is active, for a short conversation Hermes hasn't summarised, or when it is switched off"),
+        ("x" * 1500 in build_prompt("P", "private chat", f"{OWNER}", "hi", [("Sam", "x" * 1900, "other")], full=True, wide=True, carry=CARRY_DAY) and CARRY_DAY in build_prompt("P", "private chat", f"{OWNER}", "hi", [], full=True, carry=CARRY_DAY)
+         and "x" * 501 not in build_prompt("P", "private chat", f"{OWNER}", "hi", [("Sam", "x" * 1900, "other")], full=True), "a conversation that is new to Hermes starts from longer chat lines and is told what carries over"),
+        (on_record("tommy-f-no-such-conversation", os.path.join(TMP, "missing.db")) is True, "a conversation counts as new only when Hermes' record plainly doesn't hold it"),
+        (RECALL_LINE in build_prompt("P", "private chat", f"{OWNER}", "hi", [], full=True, recall=True)
+         and RECALL_LINE not in build_prompt("P", "private chat", f"{OWNER}", "hi", [], full=True)
+         and len(RECALL_LINE) <= 450, "recall: the look-before-saying-no line rides on a conversation's first message only, at most 450 chars"),
+        (all(NO_RECORD.search(t) for t in ("I have no record of that conversation.", "I can't find any record of the deposit.",
+                                           "Sorry, I don't remember that.", "I can't find your note about it.",
+                                           "We haven't talked about the Hendersons.", "That isn't in my notes.",
+                                           "I'm not sure what you're referring to."))
+         and not any(NO_RECORD.search(t) for t in ("I haven't talked it through with Sam yet.", "I haven't sent it.",
+                                                    "I can't find the flows in Power Automate.", "I don't have a saved login for that site.",
+                                                    "I can't confirm it's reached him.")),
+         "no-record backstop: memory misses match, task results don't"),
+        (needs_recall("No record of that.", []) and needs_recall("No record of that.", ["send_message"])
+         and not needs_recall("No record of that.", ["recall"]) and not needs_recall("No record of that.", ["session_search"])
+         and not needs_recall("No record of that.", ["mcp__ownermail__search_mail"]) and not needs_recall("No record of that.", None)
+         and not needs_recall("Here it is.", []), "no-record backstop: only when the turn searched nothing, and never on an unknown turn"),
+    ] + t_trim() + t_guard() + t_stt_python()
     for ok, name in checks:
         bad += not ok
         print(f"{'ok  ' if ok else 'FAIL'} {name}")
-    catalog, log = real_catalog, real_log
+    catalog, log, write_playbooks = real_catalog, real_log, real_wp
+    shutil.rmtree(TMP, ignore_errors=True)
     model_list, default_model = real_models
     print(f"\n{len(cases) + len(checks) - bad} of {len(cases) + len(checks)} passed")
     sys.exit(1 if bad else 0)

@@ -18,5 +18,14 @@
   "ro_profile": "tommyro",
   "rw_profile": "tommyrw",
   "scopes": "User.Read User.ReadBasic.All Chat.ReadBasic Chat.Read ChatMember.Read ChatMessage.Send Chat.ReadWrite Presence.ReadWrite offline_access",
-  "nicknames": {}
+  "nicknames": {},
+  "fresh_start_hour": 4,
+  "fresh_start_idle_hours": 3,
+  "fresh_start_min_turns": 30,
+  "playbook_dir": "~/.hermes/skills/playbooks",
+  "notes_file": "~/.hermes/standing-instructions.md",
+  "rules_share": "guardrails",
+  "memory_guard": "auto",
+  "alerts_chat": "",
+  "alerts_member": ""
 }

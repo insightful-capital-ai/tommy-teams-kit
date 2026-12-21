@@ -95,7 +95,8 @@ own_ro = json.load(open(os.path.join(HERE, "templates", "own_ro_tools.json")))["
 
 ro = {OWN: {**own, "tools": {"include": own_ro}},
       "ownermail": {**own, "tools": {"include": MAIL_RO}}, "ownercal": {**own, "tools": {"include": CAL}}}
-rw = {OWN: {**own, "tools": {"exclude": ["*shared*", "delete-*"]}},
+# The assistant's own Teams chats stay out of level 2 and 3 conversations: they would show one chat's messages in another.
+rw = {OWN: {**own, "tools": {"exclude": ["*shared*", "delete-*", "*chat*", "*channel*", "*team*"]}},
       "ownermail": {**own, "tools": {"include": MAIL_RW}}, "ownercal": {**own, "tools": {"include": CAL}}}
 catalog = {
     "mailbox": {"owner": "your mailbox", "name": f"{WHO}'s mailbox ({OWNER}), through the shared mailbox tools", "server": "ownermail",
